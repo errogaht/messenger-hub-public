@@ -114,3 +114,22 @@ test('real headless factual error manifests are returned, never used as diagnost
   const result=await runVideoCore({action:'status',source,settings},{});assert.equal(result.status,state);assert.equal(typeof result.error.code,'string');assert.equal(result.error.retryable,false);
  }
 });
+
+
+test('completed empty video recognition clears prior GET error and stops polling',async t=>{
+ // An already admitted provider task completes without recognized text. Hub
+ // must publish an honest terminal summary, retain the known ID semantics and
+ // expose an empty transcript page without changing source text or scope.
+ const calls=[];
+ const result={status:'ready',taskKnown:true,segmentCount:0,hasAudio:true,transcriptionStatus:'no_transcript',speechPresence:'unknown'};
+ const f=await fixture(t,{core:async p=>{calls.push(p.action);if(p.action==='settings')return {model:'frozen'};if(p.action==='read')return {segments:[],total:0,nextOffset:null};return result;}});
+ const ready=await f.hub.call('owner','video_prepare',{fileId:f.id,waitMs:1000});
+ assert.equal(ready.status,'ready');assert.equal(ready.transcriptionStatus,'no_transcript');assert.equal(ready.speechPresence,'unknown');
+ assert.equal(ready.taskKnown,true);assert.equal(ready.error,undefined);
+ assert.equal(f.hub.media.get(f.id).videoReview.transcriptionStatus,'no_transcript');
+ assert.equal((await f.hub.call('owner','video_read',{fileId:f.id})).total,0);
+ const prior=calls.filter(x=>x==='prepare').length;
+ await f.hub.call('owner','video_prepare',{fileId:f.id,waitMs:0});
+ assert.equal(calls.filter(x=>x==='prepare').length,prior);
+ await assert.rejects(f.hub.call('other','video_read',{fileId:f.id}),/not_authorized/);
+});

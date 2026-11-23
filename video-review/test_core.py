@@ -96,6 +96,46 @@ class ProviderScenarios(unittest.TestCase):
             self.assertEqual(vr.transcribe(self.directory, self.conf, 0), 11)
         post.assert_not_called()
 
+    def test_known_task_empty_success_completes_once_without_post(self):
+        # A short clip can complete with explicit null/empty recognition fields.
+        # The known paid ID must become terminal and cache-readable, not a GET
+        # loop or another upload. Empty recognition is not proof of no speech.
+        for text, segments in [(None, None), ('', []), ('  ', [])]:
+            with self.subTest(text=text, segments=segments):
+                for name in ['transcript.srt', 'segments.json']:
+                    (self.directory/name).unlink(missing_ok=True)
+                vr.save(self.directory/'task.json', {'state':'pending','task_id':'known-empty'})
+                body={'status':'success','data':{'duration':1.024,'text':text,'segments':segments,'words':None}}
+                with patch('requests.post') as post, patch('requests.get', return_value=Response(body)) as get:
+                    self.assertEqual(vr.transcribe(self.directory, self.conf, 0), 0)
+                    self.assertEqual(vr.transcribe(self.directory, self.conf, 0), 0)
+                post.assert_not_called()
+                self.assertEqual(get.call_count, 1)
+                task=json.loads((self.directory/'task.json').read_text())
+                self.assertEqual(task['task_id'], 'known-empty')
+                self.assertEqual(task['state'], 'complete')
+                result=vr.manifest(self.directory, 'synthetic-sha')
+                self.assertEqual(result['status'], 'ready')
+                self.assertEqual(result['segmentCount'], 0)
+                self.assertEqual(result['transcriptionStatus'], 'no_transcript')
+                self.assertEqual(result['speechPresence'], 'unknown')
+                self.assertEqual(json.loads((self.directory/'segments.json').read_text()), [])
+
+    def test_malformed_empty_success_never_becomes_completed_recognition(self):
+        # Missing fields, wrong types, and nonempty segment/word evidence must
+        # stay errors. A null-like envelope alone cannot fabricate empty success.
+        for data in [None, {}, {'text':None}, {'text':7,'segments':None},
+                     {'text':None,'segments':[{'text':'speech'}]},
+                     {'text':None,'segments':None,'words':[{'word':'speech'}]}]:
+            with self.subTest(data=data):
+                vr.save(self.directory/'task.json', {'state':'pending','task_id':'known-malformed'})
+                with patch('requests.post') as post, patch('requests.get', return_value=Response({'status':'success','data':data})):
+                    with self.assertRaises(RuntimeError):
+                        vr.transcribe(self.directory, self.conf, 0)
+                post.assert_not_called()
+                self.assertFalse((self.directory/'transcript.srt').exists())
+                self.assertEqual(json.loads((self.directory/'task.json').read_text())['state'], 'pending')
+
     def test_renamed_copy_keeps_identity_but_model_change_does_not(self):
         # Source filenames and CODEX_HOME are irrelevant; transcription profile
         # changes intentionally isolate results while key rotation does not.

@@ -36,7 +36,7 @@ export class VideoReview {
   * changes: native captions/source versions and ordinary audio ASR stay intact.
   * The existing inbox journal deduplicates terminal supplements per subscription. */
  save(j){this.db.prepare('INSERT INTO video_jobs VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(j.fileId,JSON.stringify(j));
-  const f=this.hub.media.get(j.fileId),summary=Object.fromEntries(['status','durationSeconds','width','height','hasAudio','sha256','segmentCount','timelineAlignment','error'].filter(k=>j[k]!=null).map(k=>[k,j[k]]));
+  const f=this.hub.media.get(j.fileId),summary=Object.fromEntries(['status','durationSeconds','width','height','hasAudio','sha256','segmentCount','timelineAlignment','transcriptionStatus','speechPresence','error'].filter(k=>j[k]!=null).map(k=>[k,j[k]]));
   if(JSON.stringify(f.videoReview)!==JSON.stringify(summary))this.hub.media.save({...f,videoReview:summary});return j;
  }
  public(j,id){const {settings,scope,cache,...v}=j??{status:'queued',progress:{phase:'not_prepared'}};return {fileId:id,...v};}

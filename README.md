@@ -602,3 +602,18 @@ Add и подтверждением теперь различается конс
 Изолированные Node/PHP fake-тесты покрывают старый unknown, точный payload,
 параллельные процессы, потерю ответа, crash после checkpoint и сохранение правил
 прочих каналов. Реальная клиентская отправка не является тестом установки.
+
+### Completed video recognition without text
+
+A successful Palatine task may return explicit empty `text` and `segments`
+metadata instead of SRT. Video Review treats this as terminal `status: ready`,
+`transcriptionStatus: no_transcript`, `speechPresence: unknown`, and
+`segmentCount: 0`. The same paid task ID and source identity are retained;
+`video_read` returns an empty segment page. This does not establish absence of
+speech or complete visual inspection. Missing/malformed success payloads and
+nonempty text without valid timecodes remain errors. Repeated status/prepare
+reads of the completed cache do not issue another ASR request.
+
+Verification: isolated Python tests cover explicit null/empty results, malformed
+payloads, and GET-only recovery of a known task. Node tests cover terminal
+readiness, scope boundaries and propagation of the empty-result metadata.

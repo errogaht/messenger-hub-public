@@ -152,6 +152,20 @@ def seconds(raw):
     return value
 
 
+def empty_transcript_result(data):
+    """Recognize an explicit empty provider result, never a missing payload.
+
+    Palatine may return success with JSON metadata instead of SRT when it has
+    no recognized text. Requiring both text and segment fields distinguishes
+    that completed empty result from malformed/partial success envelopes. It
+    does not establish whether speech was present in the original recording.
+    """
+    return (isinstance(data, dict) and 'text' in data and 'segments' in data
+            and (data['text'] is None or isinstance(data['text'], str) and not data['text'].strip())
+            and (data['segments'] is None or data['segments'] == [])
+            and (data.get('words') is None or data.get('words') == []))
+
+
 def transcribe(directory, conf, wait):
     """Submit at most once. Unknown submission stays blocked; known IDs resume GETs.
 
@@ -217,12 +231,18 @@ def transcribe(directory, conf, wait):
             if isinstance(data, dict):
                 variants = [data.get('srt'), data.get('text')] + variants
             text = next((v.strip() for v in variants if isinstance(v, str) and v.strip()), '')
-            cues = srt_segments(text)
+            # A structurally explicit empty success is terminal. Keep the same
+            # paid task receipt and readable empty artifacts; do not infer no
+            # speech, invent cue times or keep polling a completed provider task.
+            no_transcript = not text and empty_transcript_result(data)
+            cues = [] if no_transcript else srt_segments(text)
             save(directory / 'segments.json', cues)
             temp = directory / 'transcript.srt.tmp'
             temp.write_text(text + '\n')
             temp.replace(directory / 'transcript.srt')
             task['state'] = 'complete'
+            if no_transcript:
+                task.update(transcription_status='no_transcript', speech_presence='unknown')
             save(receipt, task)
             return 0
         if status in ('error', 'failed'):
@@ -299,6 +319,7 @@ def manifest(directory, sha):
             'durationSeconds':meta.get('duration_seconds'),'hasAudio':meta.get('has_audio'),
             'width':meta.get('width'),'height':meta.get('height'),'segmentCount':len(segments),'timelineAlignment':meta.get('timeline_alignment','legacy_unverified'),
             'progress':{'phase':status},'taskKnown':bool(task.get('task_id')),
+            **({'transcriptionStatus':'no_transcript','speechPresence':'unknown'} if ready and task.get('transcription_status')=='no_transcript' else {}),
             **({'error':{'code':'video_submission_unknown' if status=='submission_unknown' else 'video_provider_failed','retryable':False}} if status in ('failed','submission_unknown') else {})}
 
 
