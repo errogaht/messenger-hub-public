@@ -1,5 +1,5 @@
 import {telegramAddress,telegramReadResult,telegramPeer} from '../telegram-address.mjs';
-import {mkdir,copyFile,rm} from 'node:fs/promises';
+import {mkdir,copyFile,rm,lstat,readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {Upstream} from '../upstream.mjs';
@@ -139,6 +139,18 @@ export default {id:'telegram',contractVersion:1,create(settings){
  async groupIdentity(){const r=await upstream.call('hub_forum_identity',account);if(!r||typeof r.id!=='string'||typeof r.isSelf!=='boolean'||typeof r.isBot!=='boolean')throw new HubError('group_identity_invalid');return r;},
  async groupStep(v){const r=await upstream.call('hub_forum_step',{operation_key:v.bridgeKey,marker:v.marker,title:v.title,bot_username:v.botUsername,expected_owner_id:v.ownerId,create_uncertain:v.createUncertain??false,action:v.action,...account});if(!r||!['ok','unknown','blocked'].includes(r.status)||r.conversationId!==undefined&&r.conversationId!==null&&!/^-100[1-9]\d*$/.test(r.conversationId))throw new HubError('group_bridge_result_invalid');return r;},
  reconcileMedia,
+ // The session-owning bridge rechecks account and all exact message IDs.
+ // A private capability file keeps its raw write tool gated independently.
+ ...(typeof settings.deletionKeyFile==='string'&&path.isAbsolute(settings.deletionKeyFile)&&Number.isSafeInteger(Number(settings.selfId))&&Number(settings.selfId)>0?{
+  async deleteMessages(v,apply){
+   const file=await lstat(settings.deletionKeyFile);
+   if(!file.isFile()||(file.mode&0o077))throw new HubError('delete_bridge_key_invalid');
+   const key=(await readFile(settings.deletionKeyFile,'utf8')).trim();
+   if(!/^[a-f0-9]{64}$/.test(key))throw new HubError('delete_bridge_key_invalid');
+   return upstream.call('hub_exact_message_delete',{chat_id:Number(v.conversationId),message_ids:v.messageIds.map(Number),
+    expected_owner_id:Number(settings.selfId),revoke_for_both:true,apply,capability_key:key,...account});
+  }
+ }:{}),
  async markMessage(v,{submitting}){
   if(!/^-?\d+$/.test(v.conversationId)||!/^\d+$/.test(v.messageId))throw new HubError('marker_route_invalid');
   const base={...args(v.conversationId),message_id:Number(v.messageId),status:v.status};const before=await upstream.call('hub_work_marker',{...base,apply:false});if(before.state==='failed')return before;

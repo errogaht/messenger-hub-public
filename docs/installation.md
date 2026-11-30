@@ -54,6 +54,38 @@ membership and narrow admin rights. Policy changes cannot adopt old operations.
 Legacy forum journals lacking ownerId fail with group_operation_conflict; preserve
 these journals and reconcile deliberately instead of recreating groups.
 
+## Telegram private-message deletion
+
+The operation is disabled until both the local bridge capability and the exact
+Hub conversation grant are installed. It affects explicit message IDs in one
+private Telegram dialog. The operator must authorize each deletion request.
+
+1. Store a random 64-character lowercase hexadecimal key in a mode-0600 file.
+   The bridge defaults to `~/.config/messenger-hub/telegram-message-delete.key`.
+   For another path set `MESSENGER_HUB_TELEGRAM_DELETE_KEY_FILE` on the bridge.
+2. In the private Hub config set the matching absolute path as
+   `connections.<connectionId>.settings.deletionKeyFile` and verify the existing
+   `selfId` identifies the authenticated account.
+3. In the intended scope's existing read grant set `deleteConversations` to an
+   array of exact private peer IDs as decimal strings. Existing conversation
+   grants still apply. Sending permission alone does not authorize deletion.
+4. Install with `python3 scripts/install-telegram-read.py --module delete`
+   using the existing bridge checkout. Restart the two affected services.
+   Session files are managed by the existing bridge.
+
+The Hub publishes `messenger_message_delete` and `messenger_message_delete_result`
+only to the eligible scope. A local authenticated client can also use the
+existing JSON endpoint `/api/v1/call` with the respective method name without
+the `messenger_` prefix. The write requires `revokeForBoth: true`, an exact
+`conversationId`, 1–40 distinct decimal `messageIds` and a stable `requestId`.
+Use the original request ID for result lookup. A verified absence after a lost
+response is distinct from a confirmed receipt.
+
+Disable the action by removing the scope grant and reloading Hub. Restore the
+bridge registration from the installer's private backup and remove the local
+capability when retiring the feature. Deletion receipts and local revocation
+markers should be retained. Deletion from Telegram cannot be undone by rollback.
+
 ## ASR and model settings
 
 `media.codexlb.url` is a required operator-selected HTTPS transcription endpoint;

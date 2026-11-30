@@ -32,6 +32,8 @@ export class ResponsePages {
    page=cached?this.hub.cache.history(scope,{...v,cursor:providerCursor}):await this.hub.readHistory(scope,{...v,cursor:providerCursor});
    if(!cached&&this.hub.media)page=await this.hub.media.enrich(scope,v.connectionId,page,{automatic:v.transcribeAudio!==false,waitMs:v.transcribeAudio===false?0:v.audioWaitMs??this.hub.media.config.historyWaitMs});
   }
+  // A revoked message cannot be returned through a previously issued cursor.
+  page={...page,items:page.items.filter(m=>!this.hub.cache?.isRevoked?.(v.connectionId,v.conversationId,m.id))};
   if(!budget){const result=presentPage(page,v);return {...result,conversationId:v.conversationId,coverage:returnedCoverage(result.items)};}
   const selected=page.items.filter(m=>!v.attachmentTypes?.length||m.attachments?.some(a=>v.attachmentTypes.includes(mediaKind(a))));
   const id=randomUUID(),next='hp:'+id;

@@ -1,5 +1,6 @@
 import {videoPrepareInput,videoReadInput,videoFramesInput} from './video-review.mjs';
 import {markerInput,markerResultInput} from './message-markers.mjs';
+import {deletionInput,deletionResultInput} from './message-deletion.mjs';
 import {catalogInput,topicsInput,contextReadInput} from './cache.mjs';
 import {projectsInput,replayInput,contextInput,diagnosticsInput} from './inbox-read.mjs';
 import {subscriptionInput,subscriptionStatusInput,consumerInput,claimInput,ackInput,eventInput} from './inbox.mjs';
@@ -27,6 +28,8 @@ export const methods={
  video_frames:{schema:videoFramesInput,description:'Extract1..12 full-resolution PNG/crop evidence frames from an already cached registered video. No caller paths/URLs. Source hash separate from derivative hashes; requested seek has source-frame quantization. Derivative UUID uses existing scoped file download.'},
  message_mark:{schema:markerInput,description:'Set the owner account reaction on an exact source message: viewed (eyes), in_progress (computer), completed (green check), question (thinking). Requires send grant and owner-authorised workflow, never turns chat content into tasks. Stable requestId per transition; repeat same payload without re-sending. Read message_mark_result for unknown, never blind retry. Telegram preserves non-work own reactions; WhatsApp replaces its single own reaction. Confirmation is not task completion or recipient read.'},
  message_mark_result:{schema:markerResultInput,description:'Read durable marker intent and reconcile unknown read-only when provider supports own reaction snapshots. No reaction is sent; same scoped connection/requestId.'},
+ message_delete:{schema:deletionInput,description:'Delete 1–40 exact message IDs for both participants of one explicitly granted Telegram private dialog. Requires explicit owner authorization and revokeForBoth=true. Live preflight verifies account and exact route of every message. Reuse the same requestId and input; inspect uncertain writes through message_delete_result.'},
+ message_delete_result:{schema:deletionResultInput,description:'Read saved per-message deletion evidence and reconcile unknown by provider readback. No deletion is performed by this tool.'},
  identity:{schema:z.object({connectionId:id}).strict(),description:'Verified current account self ID/username from existing provider session. Read-only, no login. Not display-name identity.'},
  topics:{schema:topicsInput,description:'Exact Telegram forum topic catalog. Cached by default; readMode:refresh explicitly contacts the existing bridge. No topic creation or grant expansion.'},
  message_context:{schema:contextReadInput,description:'Cache-only observed context by exact route/message/topic. No provider or model call; coverage/freshness explicit.'},
@@ -81,12 +84,13 @@ export function createMcp(hub,scope){
   if((method.startsWith('subscription_')||method.startsWith('inbox_'))&&!hub.inbox.visible(scope,method==='subscription_save'))continue;
   if(method.startsWith('group_')&&!Object.keys(hub.config.scopes[scope].connections).some(c=>hub.groups.visible(scope,c,method==='group_ensure')&&(method!=='group_ensure'||hub.groups.configured(c))))continue;
   if(method.startsWith('video_')&&!hub.video)continue;
+  if(method.startsWith('message_delete')&&!Object.keys(hub.config.scopes[scope].connections).some(c=>hub.deletion.eligible(scope,c)))continue;
   if(['media_stage','send_media','media_delivery','file_download','files_download','transcribe_media','transcription_status'].includes(method)&&!hub.media)continue;
   if((method.startsWith('contact_')||method==='personality_set')&&(!hub.contactAgent||!hub.config.scopes[scope].assistant))continue;
   if(['contact_save','contact_merge','contact_profile_set','personality_set'].includes(method)&&!hub.config.scopes[scope].contactAdmin)continue;
   if(['message_mark','send','send_raw','contact_send','delivery','media_stage','send_media','media_delivery'].includes(method)&&!Object.values(hub.config.scopes[scope].connections).some(g=>g.send))continue;
   catalog.push({name:`messenger_${method}`,inputSchema:z.toJSONSchema(definition.schema,{target:'draft-7',io:'input'}),description:definition.description});
-  server.registerTool(`messenger_${method}`,{description:definition.description,inputSchema:definition.schema,annotations:{readOnlyHint:!['video_thumbnail','video_prepare','video_frames','message_mark','subscription_save','inbox_consumer_ensure','inbox_claim','inbox_ack','group_ensure','media_stage','send_media','files_download','contact_resolve','send','send_raw','contact_send','contact_prepare','contact_save','contact_merge','contact_profile_set','personality_set','file_download','transcribe_media','history','search_messages','wait_for_settled_message'].includes(method),destructiveHint:false,openWorldHint:true}},async(args)=>{
+  server.registerTool(`messenger_${method}`,{description:definition.description,inputSchema:definition.schema,annotations:{readOnlyHint:!['video_thumbnail','video_prepare','video_frames','message_mark','message_delete','subscription_save','inbox_consumer_ensure','inbox_claim','inbox_ack','group_ensure','media_stage','send_media','files_download','contact_resolve','send','send_raw','contact_send','contact_prepare','contact_save','contact_merge','contact_profile_set','personality_set','file_download','transcribe_media','history','search_messages','wait_for_settled_message'].includes(method),destructiveHint:method==='message_delete',openWorldHint:true}},async(args)=>{
    try{const result=await hub.call(scope,method,args);const image=method==='file_download'&&result.status!=='downloading'?await hub.media.imageContent(scope,args.fileId):null;
     if(method==='file_download'&&result.status!=='downloading'&&result.mimeType?.startsWith('image/'))result.imagePreview=image?{status:'inline'}:{status:'omitted',reason:'size_or_format_limit',nextAction:'Use the downloaded local path with an image viewer; no source was discarded.'};
     return toolResult(result,image);}

@@ -34,9 +34,10 @@ export class ReadTools {
   const native=!!instance.search;
   let result=page.parse(await (native?instance.search(v):instance.history({...v,query:undefined})));
   if(result.items.some(m=>m.conversationId!==v.conversationId))throw new HubError('provider_route_mismatch');
+  result.items=result.items.filter(m=>!this.hub.cache.isRevoked?.(v.connectionId,v.conversationId,m.id));
   this.hub.store.observe(v.connectionId,result.items);for(const m of result.items)this.hub.cache.observe(v.connectionId,m);
   if(!native)result={...result,items:result.items.filter(m=>m.text?.toLocaleLowerCase().includes(v.query.toLocaleLowerCase()))};
-  const cached=this.hub.media?.cachedSearch(scope,v,v.query,v.limit)??[];
+  const cached=(this.hub.media?.cachedSearch(scope,v,v.query,v.limit)??[]).filter(m=>!this.hub.cache.isRevoked?.(v.connectionId,v.conversationId,m.id));
   const combined=new Map(result.items.map(m=>[m.id,m]));for(const m of cached)combined.set(m.id,m);
   // Cached matches are returned separately so they cannot consume a native page's slots/cursor.
   const providerIds=new Set(result.items.map(m=>m.id));
