@@ -63,3 +63,40 @@ test('unknown write stays fenced and the original request can only read back',as
   assert.deepEqual(await h.call('owner','message_delete',intent),r);
  }finally{await h.close();}
 });
+
+
+test('group deletion requires an independent exact negative-peer grant and survives restart',async()=>{
+ // A private deletion grant and ordinary read/send access cannot grant group
+ // deletion. Reopening the same durable intent can only read back, never apply.
+ let writes=0,reads=0;const store=new Store(':memory:');const group='-1000000000101';
+ const h=setup(async(v,apply)=>{assert.equal(v.conversationId,group);if(apply){writes++;throw Error('lost');}reads++;return {state:'readback',permissions:{canDeleteOthers:false},items:v.messageIds.map(messageId=>({messageId,status:'absent'}))};},store);
+ try{
+  const v={...intent,conversationId:group};
+  await assert.rejects(h.call('owner','message_delete',v),{code:'not_authorized'});assert.equal(writes,0);
+  h.config.scopes.owner.connections.tg.deleteGroupConversations=[group];
+  assert.equal((await h.call('owner','message_delete',v)).state,'unknown');
+  const {MessageDeletion}=await import('../src/message-deletion.mjs');h.deletion=new MessageDeletion(h);
+  assert.equal((await h.call('owner','message_delete',v)).state,'absence_verified');assert.equal(writes,1);assert.equal(reads,1);
+  await assert.rejects(h.call('owner','message_delete',{...v,conversationId:'-1000000000102',requestId:'other'}),{code:'not_authorized'});
+  await assert.rejects(h.call('owner','message_delete',{...v,messageIds:['8']}),{code:'idempotency_conflict'});
+  await assert.rejects(h.call('reader','message_delete',v),{code:'not_authorized'});
+ }finally{await h.close();}
+});
+
+test('group-only scope publishes tools but cannot delete a private dialog or an alias',async()=>{
+ // No wildcard, ambiguous title or private peer is accepted by the group grant.
+ let calls=0;const h=setup(async()=>{calls++;return {state:'blocked',reason:'delete_permission_denied',items:[]};});
+ try{
+  delete h.config.scopes.owner.connections.tg.deleteConversations;
+  h.config.scopes.owner.connections.tg.deleteGroupConversations=['-101'];
+  const server=createMcp(h,'owner');try{assert.ok((await h.call('owner','schema')).tools.some(t=>t.name==='messenger_message_delete'));}finally{await server.close();}
+  await assert.rejects(h.call('owner','message_delete',intent),{code:'not_authorized'});
+  await assert.rejects(h.call('owner','message_delete',{...intent,conversationId:'@synthetic'}));
+  const r=await h.call('owner','message_delete',{...intent,conversationId:'-101'});
+  assert.equal(r.state,'blocked');assert.equal(r.reason,'delete_permission_denied');assert.equal(calls,1);
+  assert.ok(r.items.every(x=>x.status==='unverified'));
+  const {configSchema}=await import('../src/hub.mjs');
+  const config=structuredClone(h.config);config.scopes.owner.connections.tg.deleteGroupConversations=['*'];assert.equal(configSchema.safeParse(config).success,false);
+  config.scopes.owner.connections.tg.deleteGroupConversations=['21'];assert.equal(configSchema.safeParse(config).success,false);
+ }finally{await h.close();}
+});

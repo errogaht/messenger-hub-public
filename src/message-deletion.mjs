@@ -4,13 +4,18 @@ import {hash} from './store.mjs';
 
 const numericId=max=>z.string().regex(/^[1-9]\d*$/).max(16).refine(value=>Number.isSafeInteger(Number(value))&&Number(value)<=max);
 export const deletePeer=numericId(Number.MAX_SAFE_INTEGER);
+// Group IDs must already be canonical marked Telegram IDs; aliases/titles never
+// select a destructive route. Private and group allowlists remain independent.
+export const deleteGroupPeer=z.string().regex(/^-[1-9]\d*$/).max(17).refine(value=>Number.isSafeInteger(Number(value)));
+const deletionPeer=z.union([deletePeer,deleteGroupPeer]);
 const messageId=numericId(2**31-1);
-export const deletionInput=z.object({connectionId:id,conversationId:deletePeer,
+export const deletionInput=z.object({connectionId:id,conversationId:deletionPeer,
  messageIds:z.array(messageId).min(1).max(40).refine(ids=>new Set(ids).size===ids.length),
  requestId:id,revokeForBoth:z.literal(true)}).strict();
 export const deletionResultInput=z.object({connectionId:id,requestId:id}).strict();
 const providerResult=z.object({state:z.enum(['completed','unknown','blocked','readback']),
- reason:z.enum(['delete_input_invalid','native_account_mismatch','delete_peer_not_private','provider_route_mismatch','delete_preflight_failed','not_authorized']).optional(),
+ reason:z.enum(['delete_input_invalid','native_account_mismatch','delete_peer_not_private','provider_route_mismatch','delete_preflight_failed','delete_peer_not_group','delete_permissions_unavailable','delete_permission_denied','not_authorized']).optional(),
+ permissions:z.object({canDeleteOthers:z.boolean()}).strict().optional(),
  items:z.array(z.object({messageId,status:z.enum(['deleted','not_found','absent','present','still_present','unverified'])}).strict())}).strict();
 
 /** Scoped write-ahead intent contains IDs only. A failed/unknown request is
@@ -22,12 +27,13 @@ export class MessageDeletion {
   this.db.exec('CREATE TABLE IF NOT EXISTS message_deletion_intents(identity TEXT PRIMARY KEY,digest TEXT NOT NULL,body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS message_deletion_targets(route TEXT PRIMARY KEY,intent TEXT NOT NULL);');
  }
  eligible(scope,connectionId){
-  const {read,deleteConversations}=this.hub.config.scopes[scope]?.connections[connectionId]??{};
-  return !!read&&!!deleteConversations?.length&&this.hub.config.connections[connectionId]?.plugin==='telegram'&&!!this.hub.instances.get(connectionId)?.deleteMessages;
+  const {read,deleteConversations,deleteGroupConversations}=this.hub.config.scopes[scope]?.connections[connectionId]??{};
+  return !!read&&!!(deleteConversations?.length||deleteGroupConversations?.length)&&this.hub.config.connections[connectionId]?.plugin==='telegram'&&!!this.hub.instances.get(connectionId)?.deleteMessages;
  }
  access(scope,v){
   const {scope:grant,instance}=this.hub.access(scope,v.connectionId,v.conversationId);
-  if(!this.eligible(scope,v.connectionId)||!grant.deleteConversations.includes(v.conversationId))throw new HubError('not_authorized');
+  const allowlist=v.conversationId.startsWith('-')?grant.deleteGroupConversations:grant.deleteConversations;
+  if(!this.eligible(scope,v.connectionId)||!allowlist?.includes(v.conversationId))throw new HubError('not_authorized');
   return instance;
  }
  get(identity){return this.db.prepare('SELECT digest,body FROM message_deletion_intents WHERE identity=?').get(identity);}

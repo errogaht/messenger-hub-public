@@ -1,7 +1,7 @@
 import {resolveReadRoute} from './telegram-address.mjs';
 import {VideoReview,videoConfig} from './video-review.mjs';
 import {MessageMarkers} from './message-markers.mjs';
-import {MessageDeletion,deletePeer} from './message-deletion.mjs';
+import {MessageDeletion,deletePeer,deleteGroupPeer} from './message-deletion.mjs';
 import {NativeIngress,nativeConfig} from './native-ingress.mjs';
 import {mentionEvidence,checkedMentions} from './mentions.mjs';
 import {originEnvelope} from './inbox-origin.mjs';
@@ -26,7 +26,7 @@ import {timingSafeEqual} from 'node:crypto';
 import {id,ref,route,page,attachment,conversation,capabilities,sendInput,receipt,HubError} from './contracts.mjs';
 
 /** Grants are server-side identities. AGENTS.md is workflow guidance, never tenant authorization. */
-const grant=z.object({read:z.boolean().default(true),send:z.boolean().default(false),conversations:z.union([z.literal('*'),z.array(ref)]),profiles:z.boolean().default(false),deleteConversations:z.array(deletePeer).max(100).optional(),groups:groupGrant.optional()}).strict();
+const grant=z.object({read:z.boolean().default(true),send:z.boolean().default(false),conversations:z.union([z.literal('*'),z.array(ref)]),profiles:z.boolean().default(false),deleteConversations:z.array(deletePeer).max(100).optional(),deleteGroupConversations:z.array(deleteGroupPeer).max(100).optional(),groups:groupGrant.optional()}).strict();
 export const configSchema=z.object({version:z.literal(1),port:z.number().int().min(1024).max(65535).default(8792),store:z.string(),cache:cacheConfig.optional(),native:nativeConfig.optional(),inbox:inboxConfig.optional(),groupProvisioning:groupConfig.optional(),assistant:assistantConfig.optional(),media:mediaConfig.optional(),videoReview:videoConfig,readStore:z.string().optional(),plugins:z.record(id,z.string()),connections:z.record(id,z.object({plugin:id,label:z.string(),settings:z.record(z.string(),z.unknown())}).strict()),scopes:z.record(id,z.object({token:z.string().min(32),inbox:inboxGrant.optional(),assistant:z.boolean().default(false),contactAdmin:z.boolean().default(false),connections:z.record(id,grant)}).strict())}).strict();
 
 export async function loadPlugins(config){

@@ -120,3 +120,34 @@ Restart only your intended services. Do not replace live databases or sessions
 with old snapshots: newer messages and unknown receipts must be preserved.
 The release was tested with fake provider transports; universal end-to-end provider
 compatibility and fresh login are not implied by passing these tests.
+
+### Telegram group-message deletion
+
+Group access is separate from `deleteConversations`. Add an explicit
+`deleteGroupConversations` array on the selected scope/connection, for example
+`["-1000000000101"]`. Wildcards, positive private peer IDs and aliases are rejected.
+Keep the existing read grant and bridge capability file; do not create another
+Telegram client or copy account sessions. Adding this grant does not change
+Telegram membership or make the account an administrator.
+
+The native bridge verifies the live account and canonical basic-group/megagroup
+entity, then obtains current Telegram participant permissions. Existing own
+messages require confirmed live authorship; other messages require the actual
+delete-others right or creator role. A missing membership/permission check or
+any foreign-route ID blocks the entire batch before the destructive RPC.
+Broadcast channels and unsupported message types are outside this feature.
+
+For supergroups the bridge reads and deletes inside the exact input channel.
+Basic-group IDs are global and every message peer is checked explicitly.
+`message_delete_result` remains read-only. Lost responses retain the existing
+write-ahead intent/target fence; verified absence is distinct from an acknowledged
+`deleted` result. No automatic write retry, bulk history clearing or account
+fallback is performed.
+
+Read-only native checks may report `permissions.canDeleteOthers`; they do not
+execute deletion. The installation verifies account, group and permissions
+without applying a deletion. Regression tests use real Telethon DTO classes
+with fake transports, including cross-channel ID collisions and denied batches.
+To roll back group access remove only the added group grant and restore the
+reviewed bridge/Hub source; preserve private grants, sessions, intents and cache
+revocation receipts. Never erase a pending deletion intent to retry its targets.
