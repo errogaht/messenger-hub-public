@@ -135,7 +135,8 @@ entity, then obtains current Telegram participant permissions. Existing own
 messages require confirmed live authorship; other messages require the actual
 delete-others right or creator role. A missing membership/permission check or
 any foreign-route ID blocks the entire batch before the destructive RPC.
-Broadcast channels and unsupported message types are outside this feature.
+Group service notifications require delete-others permission even if flagged
+outgoing. Broadcast channels and unsupported message types are outside this feature.
 
 For supergroups the bridge reads and deletes inside the exact input channel.
 Basic-group IDs are global and every message peer is checked explicitly.

@@ -189,6 +189,22 @@ class GroupDeletionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await engine['revoke_exact'](client, client.chat_id, [6], 9, True, True))['reason'], 'delete_permissions_unavailable')
         self.assertEqual(client.writes, [])
 
+    async def test_group_service_notification_requires_delete_others_permission(self):
+        # Join/pin notifications are valid group messages, but must never be
+        # classified as ordinary own text based on an outgoing flag alone.
+        for privileged in [False, True]:
+            client = GroupFake(admin=privileged, delete_others=privileged)
+            client.rows[7] = types.MessageService(id=7, peer_id=client.rows[7].peer_id,
+                from_id=types.PeerUser(9), out=True, date=datetime.now(timezone.utc),
+                action=types.MessageActionChatAddUser(users=[10]))
+            result = await engine['revoke_exact'](client, client.chat_id, [6, 7], 9, True, True)
+            if privileged:
+                self.assertEqual(result['state'], 'completed')
+                self.assertEqual(client.writes, [[6, 7]])
+            else:
+                self.assertEqual(result['reason'], 'delete_permission_denied')
+                self.assertEqual(client.writes, [])
+
     async def test_group_response_loss_and_still_present_are_not_false_success(self):
         # Absence after a lost reply proves no content, not an acknowledged delete.
         for client, expected in [(GroupFake(loss=True), 'absent'), (GroupFake(still_present=True), 'still_present')]:

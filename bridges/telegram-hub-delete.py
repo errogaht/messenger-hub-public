@@ -40,8 +40,11 @@ async def lookup(client, chat_id, ids, peer=None):
     rows = await client.get_messages(peer, ids=ids)
     if len(rows) != len(ids):
         return None
+    # Group service notifications share the same exact channel/global route
+    # rules. They require delete-others rights below, never own-message fallback.
+    allowed = (types.Message, types.MessageService) if peer is not None else (types.Message,)
     for expected, row in zip(ids, rows):
-        if row is not None and (not isinstance(row, types.Message)
+        if row is not None and (not isinstance(row, allowed)
                                 or row.id != expected
                                 or utils.get_peer_id(row.peer_id) != chat_id):
             return None
