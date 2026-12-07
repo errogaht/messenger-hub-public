@@ -1,4 +1,5 @@
 import {protectedLiterals} from './protected-literals.mjs';
+import {normalizeChatPunctuation} from './chat-punctuation.mjs';
 import {diagnostic} from './errors.mjs';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
@@ -235,11 +236,11 @@ export class ContactAgent {
    }catch(error){
     // Styling is optional, authority and transport are not. This boundary wraps
     // only model output/generation: discarded candidates never reach dispatch.
-    // Persist the unchanged source through the normal prepared/send ledger so
+    // Keep source wording through the normal prepared/send ledger so
     // preview, concurrency and ambiguous-send reconciliation stay identical.
     const cause=diagnostic(error,stage,correlationId);
     // Long auto reports may use the existing native Markdown transport without
-    // rewriting any source bytes; never force an otherwise supported report
+    // rewriting the wording; never force an otherwise supported report
     // into the shorter plain-message limit merely because styling failed.
     const sourceFormat=v.text.length>textLimit(caps,'plain')&&caps.formats?.includes('rich_markdown')?'rich_markdown':'plain';
     output={text:v.text,format:requestedFormat==='auto'?sourceFormat:requestedFormat,warnings:[]};
@@ -248,6 +249,9 @@ export class ContactAgent {
    // Original fallback still obeys the caller's explicit format and provider
    // limits. Do not turn an oversized source or unsupported input into a send.
    if(stylePreparation)stage='source_validation';
+   // Normalize both model and fallback prose before freezing the preview. Raw
+   // sends and replays of already prepared operations never pass this point.
+   output.text=normalizeChatPunctuation(output.text,output.format);
    if(output.text.length>textLimit(caps,output.format))throw new HubError('text_too_long');
    const format=output.format;
    const op=this.book.saveOperation(identity,{...baseReservation,status:output.warnings.length?'needs_review':'prepared',text:output.text,format,warnings:output.warnings,rewriteAttempts,...(stylePreparation?{stylePreparation}:{}),...reply,sources,preparedAt:new Date().toISOString(),mediaNotInspected:history.mediaNotInspected});

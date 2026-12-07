@@ -53,6 +53,14 @@ Hub самостоятельно находит адресата, читает �
 правил: override диалога → профиль человека → personality.md. Смысл исходного
 сообщения и ограничения системного промпта имеют приоритет над стилем.
 
+Для русской прозы промпт использует редакторские принципы
+[humanizer-ru](https://github.com/smixs/humanizer-ru). Модель убирает шаблонные
+вступления и канцелярит, сохраняет привычный тон, факты и просьбы из исходника.
+Перед записью черновика Hub заменяет типографские кавычки и длинные тире
+в прозе на `"` и `-`. Для HTML правка применяется только к видимым текстовым узлам.
+Ссылки, код и атрибуты HTML сохраняются. Обработка входит в существующий
+вызов стилизации и не требует отдельной модели.
+
 Новый профиль строится по последним 100 сообщениям выбранного диалога и до трёх
 дополнительных доступных личных адресов этого человека. Анализ голоса опирается на
 исходящие сообщения. В короткой/неполной выборке отмечаются ограничения уверенности.
@@ -111,7 +119,8 @@ Responses использует `store: false`, тайм-аут и не повт�
 
 Изменение правил действует только на новые подготовки; уже просмотренный текст
 не меняется при последующей отправке. Отправка просроченного предпросмотра запрещена.
-Ошибка переписывания переключает подготовку на исходный текст с явным
+Ошибка переписывания переключает подготовку на исходную формулировку с
+нормализованной пунктуацией и явным
 `stylePreparation.status=original_fallback` (с0.7.6); транспорт остаётся прежним.
 
 Числа и URL проверяются кодом на сохранность. Промпт запрещает новые факты,
@@ -177,8 +186,8 @@ Additive result metadata (also retained in `contact_delivery`):
 
 No raw exceptions, discarded candidates, profiles or provider responses are exposed.
 For `format:auto` fallback uses `plain` for short sources; long reports use the
-existing native `rich_markdown` transport if supported, retaining every source byte.
-Explicit supported formats are preserved. The unchanged source must still fit
+existing native `rich_markdown` transport if supported. The original wording
+is kept and chat punctuation is normalized in prose. The result must still fit
 that format's provider limit; failure reports `source_validation` without sending.
 No silent truncation or format substitution. Successful model warnings still
 require review. Recipient ambiguity, disabled assistant, read/reply/profile scope

@@ -94,6 +94,9 @@ capabilities, состояние мостов, версию, buildId, schemaHash
 - Повторяемый импорт старых профилей по точным ID, без объединения однофамильцев.
 - `contact_prepare` создаёт черновик, а `contact_send` выполняет обычную отправку:
   Hub выбирает подтверждённый маршрут, читает историю/профиль и меняет стиль через LLM.
+- При адаптации русской переписки промпт убирает канцелярит и шаблонные обороты.
+  Hub приводит кавычки и длинные тире в прозе к обычным клавиатурным символам.
+  Правило применяется и при сбое модели. Код, ссылки и HTML-разметка сохраняются.
 - Предпросмотр действует 15 минут. Отправка с тем же requestId и исходным payload
   использует тот же готовый текст/формат; просроченный preview не отправляется.
 - Голосовые транскрипции доступны агенту стиля; изображения и документы он **не
@@ -101,7 +104,8 @@ capabilities, состояние мостов, версию, buildId, schemaHash
 - Контроль сохранности чисел и URL, модельные предупреждения `needs_review`,
   понятные этапы ошибок. Это не гарантия полной смысловой эквивалентности.
 - Выключаемая LLM-подготовка, `store:false`, тайм-аут. Сбой переписывания больше
-  не блокирует отправку: исходник сохраняется как обычный prepared result с
+  не блокирует отправку: исходная формулировка с нормализованной пунктуацией
+  сохраняется как обычный prepared result с
   `stylePreparation.status=original_fallback`. Raw/legacy остаются независимыми от LLM.
 
 Подробнее: [внутренний агент](docs/contact-agent.md).
@@ -383,7 +387,8 @@ Native Telegram history/message/events preserve RichMessage visible text through
 ### HUB-037: styling failure preserves the original (0.7.6)
 
 After bounded rewrite repair, an invalid/unsafe candidate or failed rewrite model
-request is discarded. Hub prepares/sends the exact original under the same route,
+request is discarded. Hub prepares/sends the original wording with chat punctuation
+normalized under the same route,
 replyTo and requestId; auto fallback uses plain (long supported reports use native rich_markdown), explicit formats remain unchanged.
 `stylePreparation: {status: original_fallback, reason, stage, correlationId}` is
 durable in preview/send/receipt. Only model generation during new profile creation may also fall back.

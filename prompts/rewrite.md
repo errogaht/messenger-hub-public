@@ -12,6 +12,15 @@ Do not add framing, Markdown code fences or a description of your changes.
 If a supplied profile explicitly prohibits contacting this recipient, do not override
 that restriction: return the original text with a nonempty warnings explanation.
 
+Edit Russian prose as a message written for this conversation. Keep natural
+phrasing that already fits the recipient. Cut generic introductions, recaps and
+empty praise. Prefer familiar verbs and concrete statements over bureaucratic
+phrases, stock contrasts and abstract nouns. Keep the sender's usual level of
+formality, technical terms the recipient uses, and the message's actionable
+details. Avoid adding filler, forced slang, deliberate mistakes or choppy
+sentence fragments. For ordinary prose use straight double quotes and a
+keyboard hyphen when a dash is needed. Leave URLs, literals and syntax intact.
+
 Formatting is a transport contract, independent of the contact's historical tone.
 Use only formatting.allowed. Honor an explicit formatting.requested mode. For auto,
 use formatting.default: Telegram defaults to native rich_markdown for substantive

@@ -482,3 +482,60 @@ test('temporary recovery storage refusal preserves original unknown and permits 
  const unavailable=await f.hub.call('owner','contact_send',input);assert.equal(unavailable.status,'unknown');assert.equal(unavailable.canRetrySend,true);
  assert.equal((await f.hub.call('owner','contact_send',input)).messageId,'recovered');assert.equal(resumes,2);assert.equal(f.stats().sends,1);
 });
+
+test('chat punctuation is frozen in the preview and reused by smart send',async t=>{
+ // Model output may still carry typographic punctuation. The reviewed preview
+ // and the fake provider must receive identical prose and literal bytes.
+ const url='https://example.com/путь—1';
+ const source='«Готово» — отчёт: '+url+' и `«код—1»`.';
+ const text='"Готово" - отчёт: '+url+' и `«код—1»`.';
+ const f=fixture(t,{model:async(p,d)=>{
+  if(p.includes('Create a concise'))return '# Profile';
+  assert.match(p,/Edit Russian prose/);
+  return JSON.stringify({text:d.source,warnings:[]});
+ }});
+ const request={...input,text:source};
+ assert.equal((await f.hub.call('owner','contact_prepare',request)).text,text);
+ assert.equal(f.stats().sends,0);
+ assert.equal((await f.hub.call('owner','contact_send',request)).text,text);
+ assert.equal(f.seen[0].text,text);
+ assert.equal(f.stats().generations,2);
+});
+
+test('styling fallback normalizes prose but exact sends keep supplied text',async t=>{
+ // A broken model still gets deterministic chat punctuation. Raw stays verbatim.
+ const f=fixture(t,{model:async()=>{throw new Error('test model offline');}});
+ const url='https://example.com/путь—1';
+ const source='„Ссылка“ — «'+url+'».';
+ const result=await f.hub.call('owner','contact_send',{...input,text:source});
+ assert.equal(result.stylePreparation.status,'original_fallback');
+ assert.equal(f.seen[0].text,'"Ссылка" - "'+url+'".');
+ await f.hub.call('owner','send_raw',{connectionId:'a',conversationId:'101',requestId:'verbatim',text:source});
+ assert.equal(f.seen[1].text,source);
+});
+
+test('rich HTML punctuation normalization preserves markup and code',async t=>{
+ // Escaped punctuation in prose is edited without touching href or code.
+ const url='https://example.com/путь—1?a=2&amp;b=3';
+ const prefix='<a href="'+url+'">';
+ const code='<code>«x—1»</code>';
+ const source=prefix+'&laquo;Отчёт&raquo;</a> &#8212; &lt;уточнение&gt; '+code;
+ const f=fixture(t,{model:async(p,d)=>p.includes('Create a concise')?'# Profile':JSON.stringify({text:d.source,format:'rich_html',warnings:[]})});
+ Object.assign(f.hub.instances.get('a').capabilities,{formats:['plain','rich_html'],maxRichText:30000});
+ const result=await f.hub.call('owner','contact_prepare',{...input,text:source,format:'rich_html'});
+ assert.equal(result.status,'prepared');
+ assert.equal(result.stylePreparation,undefined);
+ assert.equal(result.text,prefix+'"Отчёт"</a> - &lt;уточнение&gt; '+code);
+ assert.equal(f.stats().sends,0);
+});
+
+test('rich Markdown normalizes report prose around links and fenced code',async t=>{
+ // Visible headings and link labels change while link destinations and code are literal.
+ const url='https://example.com/путь—1';
+ const suffix='\n\n```text\n«код» — x\n```';
+ const f=fixture(t);
+ Object.assign(f.hub.instances.get('a').capabilities,{formats:['plain','rich_markdown'],maxRichText:30000});
+ const result=await f.hub.call('owner','contact_prepare',{...input,format:'rich_markdown',text:'## «Отчёт»\nСм. [«детали»]('+url+')'+suffix});
+ assert.equal(result.status,'prepared');
+ assert.equal(result.text,'## "Отчёт"\nСм. ["детали"]('+url+')'+suffix);
+});
