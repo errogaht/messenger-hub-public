@@ -11,12 +11,12 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--bridge', type=Path, default=Path.home() / '.hermes/mcp-servers/telegram-mcp')
-parser.add_argument('--module', choices=('read', 'delete'), default='read')
+parser.add_argument('--module', choices=('read', 'delete', 'channel'), default='read')
 args = parser.parse_args()
 source = root / f'bridges/telegram-hub-{args.module}.py'
 target = args.bridge.resolve() / f'telegram_mcp/tools/hub_{args.module}.py'
 registration = target.with_name('__init__.py')
-backup = root / ('.private/hub056-rollback/bridge' if args.module == 'delete' else '.private/hub043-rollback/bridge')
+backup = root / ('.private/hub061/bridge' if args.module == 'channel' else '.private/hub056-rollback/bridge' if args.module == 'delete' else '.private/hub043-rollback/bridge')
 backup.mkdir(parents=True, exist_ok=True, mode=0o700)
 if not registration.is_file():
     raise SystemExit('existing_telegram_bridge_required')
@@ -28,7 +28,8 @@ for path in [target, registration]:
             saved.write_bytes(data)
             saved.chmod(0o600)
 target.write_bytes(source.read_bytes())
-line = ('from telegram_mcp.tools.hub_read import *' if args.module == 'read'
+line = ('from telegram_mcp.tools.hub_channel import hub_channel_manage' if args.module == 'channel'
+        else 'from telegram_mcp.tools.hub_read import *' if args.module == 'read'
         else 'from telegram_mcp.tools.hub_delete import hub_exact_message_delete')
 text = registration.read_text()
 if line not in text.splitlines():

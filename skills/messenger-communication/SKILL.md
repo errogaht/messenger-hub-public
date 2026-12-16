@@ -149,3 +149,17 @@ completed miss; `conversation_ambiguous` requires candidate selection;
 is a provider failure. `not_authorized` is Hub scope denial. Never reinterpret
 ID parsing as access denial. No automatic join, credential switch or new session.
 Cached reads stay cache-only; `conversation_not_cached` requires explicit refresh.
+
+## Telegram broadcast channels
+
+Only change an explicitly authorized channel. Read messenger_channel_profile
+with connectionId, canonical conversationId, expectedUsername when known and
+optional messageId. Verify the channel, canChangeInfo or canPin and current
+state first. Skip already satisfied changes. Use messenger_channel_set_avatar
+(localPath in this scope's uploadRoot, PNG/JPEG up to 5 MiB),
+messenger_channel_set_description (exact description, 1–255 characters), or
+messenger_channel_pin (exact messageId and silent=true). Keep the same route
+and expectedUsername. Use a distinct stable requestId per change. On blocked
+stop that action. On unknown or a lost response check the profile and post
+again, never issue a fresh write to resolve uncertainty. Verify photoId,
+description or pinned on the exact post before reporting success.

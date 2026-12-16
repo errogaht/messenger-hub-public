@@ -192,6 +192,10 @@ unknown без слепого повтора; WhatsApp подтверждает 
 | `message_mark` | Поставить рабочую реакцию на точное исходное сообщение, stable requestId |
 | `message_mark_result` | Читать/сверять durable результат без повторной реакции |
 | `message_delete` | Удалить точные ID для всех в отдельно разрешённом личном диалоге/группе Telegram |
+| `channel_profile` | Telegram broadcast, профиль, свои права, текущий закреп и статус конкретного поста |
+| `channel_set_description` | Изменить описание канала, до 255 символов |
+| `channel_set_avatar` | Установить фото из uploadRoot, PNG/JPEG до 5 МиБ |
+| `channel_pin` | Закрепить пост по ID с silent=true, сохранив другие закрепы |
 | `message_delete_result` | Сверить результат удаления по исходному requestId |
 | `identity` | Verified account self ID/username через существующий bridge; native mention фильтр |
 | `connections` | Разрешённые подключения, capabilities и uploadRoot |
@@ -653,3 +657,21 @@ reads of the completed cache do not issue another ASR request.
 Verification: isolated Python tests cover explicit null/empty results, malformed
 payloads, and GET-only recovery of a known task. Node tests cover terminal
 readiness, scope boundaries and propagation of the empty-result metadata.
+
+## Управление Telegram-каналами
+
+Установите расширения `scripts/install-telegram-read.py --module delete` и
+`--module channel` в существующий Telegram bridge. Второе использует проверку
+внутреннего ключа первого (`deletionKeyFile`, режим 0600) и `selfId`.
+В grant подключения укажите `manageChannels` со списком точных ID broadcast.
+Нужны read и доступ к диалогу, для изменений также send, для фото настроенный media.
+Перезапустите bridge и Hub. Для отключения уберите grant и перезапустите Hub.
+Для отката расширения восстановите регистрацию из резервной копии установщика.
+
+Сначала вызовите `messenger_channel_profile` с connectionId, conversationId и
+известным expectedUsername. Для проверки конкретного поста передайте messageId.
+Bridge проверяет аккаунт, тип канала, права change_info или edit_messages и
+перечитывает результат. Каждая правка требует отдельного стабильного requestId.
+Повтор возвращает сохранённые метаданные. При blocked проверьте причину отказа,
+при unknown сверьте профиль и пост без повторной записи. Смена фото проверяется
+по ID из ответа Telegram. Публичный API не поддерживает снятие закрепов.

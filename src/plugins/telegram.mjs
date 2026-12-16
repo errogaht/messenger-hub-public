@@ -142,6 +142,16 @@ export default {id:'telegram',contractVersion:1,create(settings){
  // The session-owning bridge rechecks account and all exact message IDs.
  // A private capability file keeps its raw write tool gated independently.
  ...(typeof settings.deletionKeyFile==='string'&&path.isAbsolute(settings.deletionKeyFile)&&Number.isSafeInteger(Number(settings.selfId))&&Number(settings.selfId)>0?{
+  // The bridge receives frozen image bytes only, never a caller-controlled path.
+  async channel(method,v,image){
+   const file=await lstat(settings.deletionKeyFile);
+   if(!file.isFile()||(file.mode&0o077))throw new HubError('channel_bridge_key_invalid');
+   const capability_key=(await readFile(settings.deletionKeyFile,'utf8')).trim();
+   if(!/^[a-f0-9]{64}$/.test(capability_key))throw new HubError('channel_bridge_key_invalid');
+   return upstream.call('hub_channel_manage',{...account,capability_key,action:method,chat_id:Number(v.conversationId),
+    expected_owner_id:Number(settings.selfId),expected_username:v.expectedUsername??'',message_id:Number(v.messageId??0),
+    description:v.description??'',image:image?.toString('base64')??''});
+  },
   async deleteMessages(v,apply){
    const file=await lstat(settings.deletionKeyFile);
    if(!file.isFile()||(file.mode&0o077))throw new HubError('delete_bridge_key_invalid');
