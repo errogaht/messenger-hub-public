@@ -1,5 +1,11 @@
 """Manage individual broadcast properties through the existing Telethon session."""
 import base64
+import hashlib
+import hmac
+import re
+import stat
+from pathlib import Path
+from telethon import errors
 import json
 from telethon import functions, types, utils
 
@@ -95,6 +101,94 @@ async def manage(client, action, chat_id, expected_owner_id, expected_username, 
         return {"status": "unknown"}
 
 
+
+async def owned(client, marked_id, title, broadcast):
+    """Only revisit creator-owned peers returned by this operation."""
+    peer = await client.get_entity(int(marked_id))
+    if (not isinstance(peer, types.Channel) or not peer.creator or peer.left or
+            str(utils.get_peer_id(peer)) != marked_id or peer.title != title or
+            bool(peer.broadcast) != broadcast or bool(peer.megagroup) == broadcast):
+        raise ValueError("unexpected_peer")
+    full = (await client(functions.channels.GetFullChannelRequest(peer))).full_chat
+    if full.id != peer.id:
+        raise ValueError("unexpected_full")
+    return peer, full
+
+
+async def provision(client, action, op, image):
+    """Create only on explicit stages. Verification uses fresh native reads only."""
+    me = await client.get_me()
+    if not me.is_self or me.bot or str(me.id) != op["owner"]:
+        return blocked("account_mismatch")
+    username = op["username"]
+    if action == "check":
+        try:
+            available = await client(functions.channels.CheckUsernameRequest(types.InputChannelEmpty(), username))
+        except (errors.UsernameInvalidError, errors.UsernameOccupiedError, errors.UsernamePurchaseAvailableError):
+            return blocked("username_unavailable")
+        return {"status": "ok"} if available else blocked("username_unavailable")
+    if action == "broadcast":
+        return await create_peer(client, op["title"], op["description"], True)
+    channel, info = await owned(client, op["conversationId"], op["title"], True)
+    if hashlib.sha256((info.about or "").encode()).hexdigest() != op["descriptionHash"]:
+        return blocked("description_mismatch")
+    if action == "discussion":
+        if info.linked_chat_id or channel.username:
+            return blocked("broadcast_changed")
+        return await create_peer(client, op["discussionTitle"], "", False)
+    group, discussion = await owned(client, op["discussionId"], op["discussionTitle"], False)
+    if group.id == channel.id or group.username:
+        return blocked("unexpected_discussion")
+    if action == "photo":
+        if getattr(info.chat_photo, "id", None):
+            return blocked("avatar_changed")
+        data = base64.b64decode(image, validate=True)
+        if (len(data) > 5 * 1024 * 1024 or not data.startswith(b"\x89PNG\r\n\x1a\n")
+                or hashlib.sha256(data).hexdigest() != op["sha256"]):
+            return blocked("invalid_avatar")
+        upload = await client.upload_file(data, file_name="avatar.png")
+        result = await client(functions.channels.EditPhotoRequest(channel, types.InputChatUploadedPhoto(file=upload)))
+        for chat in result.chats:
+            if isinstance(chat, types.Channel) and chat.id == channel.id and getattr(chat.photo, "photo_id", None):
+                return {"status": "ok", "photoId": str(chat.photo.photo_id)}
+        return {"status": "unknown"}
+    if str(getattr(info.chat_photo, "id", None)) != op["photoId"]:
+        return blocked("avatar_mismatch")
+    if action == "link":
+        if info.linked_chat_id or discussion.linked_chat_id or channel.username:
+            return blocked("link_conflict")
+        if channel.signatures or channel.signature_profiles:
+            await client(functions.channels.ToggleSignaturesRequest(channel, signatures_enabled=False, profiles_enabled=False))
+        if discussion.hidden_prehistory:
+            await client(functions.channels.TogglePreHistoryHiddenRequest(group, enabled=False))
+        await client(functions.channels.SetDiscussionGroupRequest(channel, group))
+        return {"status": "ok"}
+    # Public visibility comes last, after checking both directions and the photo.
+    proof = dict(conversationId=str(utils.get_peer_id(channel)), discussionId=str(utils.get_peer_id(group)),
+                 username=(channel.username or "").lower(), photoId=str(info.chat_photo.id),
+                 broadcastLinked=info.linked_chat_id == group.id, discussionLinked=discussion.linked_chat_id == channel.id,
+                 signaturesOff=not channel.signatures and not channel.signature_profiles)
+    if not (proof["broadcastLinked"] and proof["discussionLinked"] and proof["signaturesOff"]):
+        return {"status": "unknown"}
+    if action == "publish" and not channel.username:
+        await client(functions.channels.UpdateUsernameRequest(channel, username))
+        return {"status": "ok"}
+    if action == "verify" and proof["username"] == username:
+        return {"status": "verified", **proof}
+    return {"status": "unknown"}
+
+
+async def create_peer(client, title, about, broadcast):
+    """Never infer identity from search results after a lost create response."""
+    result = await client(functions.channels.CreateChannelRequest(
+        title=title, about=about, broadcast=broadcast, megagroup=not broadcast))
+    peers = [p for p in result.chats if isinstance(p, types.Channel) and p.creator
+             and p.title == title and bool(p.broadcast) == broadcast and bool(p.megagroup) != broadcast]
+    if len(peers) != 1:
+        return {"status": "unknown"}
+    return {"status": "ok", "id": str(utils.get_peer_id(peers[0]))}
+
+
 from telegram_mcp.runtime import mcp, with_account, get_client, ToolAnnotations
 from telegram_mcp.tools.hub_delete import authorized_key
 
@@ -109,3 +203,24 @@ async def hub_channel_manage(action: str, chat_id: int, expected_owner_id: int, 
         return json.dumps(blocked("not_authorized"))
     return json.dumps(await manage(get_client(account), action, chat_id, expected_owner_id,
                                    expected_username, message_id, description, image))
+
+
+@mcp.tool(annotations=ToolAnnotations(title="Hub Broadcast Provisioning", openWorldHint=True))
+@with_account(readonly=False)
+async def hub_channel_provision(action: str, operation: str, capability_key: str,
+                                image: str = "", account: str = None) -> str:
+    """Independent, disabled-by-default capability. No ambient management key."""
+    key_file = Path.home() / ".config/messenger-hub/telegram-channel-create.key"
+    try:
+        mode = key_file.lstat().st_mode
+        if not stat.S_ISREG(mode) or mode & 0o077:
+            return json.dumps(blocked("creation_disabled"))
+        expected = key_file.read_text().strip()
+        if not re.fullmatch("[a-f0-9]{64}", expected) or not hmac.compare_digest(expected, capability_key):
+            return json.dumps(blocked("creation_disabled"))
+    except (OSError, UnicodeError, TypeError):
+        return json.dumps(blocked("creation_disabled"))
+    try:
+        return json.dumps(await provision(get_client(account), action, json.loads(operation), image))
+    except Exception:
+        return json.dumps({"status": "unknown"})

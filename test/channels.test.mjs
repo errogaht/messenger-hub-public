@@ -75,3 +75,61 @@ test('avatar bytes are scoped and the original receipt survives local file repla
  assert.equal((await hub.call('owner','channel_set_avatar',request)).sha256,first.sha256);
  assert.equal(calls,1);
 });
+
+function provisioning(t,provider){
+ // Only the owner has a separate name grant. Sending and managing existing
+ // channels alone must never suffice to create a new public resource.
+ const root=mkdtempSync(path.join(tmpdir(),'channel-new-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const hub=fixture(t,async()=>assert.fail(),{root,keyFile:'/unused',palatine:{keyFile:'/unused'}});
+ hub.config.connections.tg.settings.selfId='9';
+ hub.config.scopes.owner.connections.tg.createChannels=['example'];
+ hub.instances.get('tg').provisionChannel=provider;
+ const dir=hub.outbound.uploadRoot('owner');
+ mkdirSync(dir,{recursive:true});
+ const localPath=path.join(dir,'avatar.png');
+ writeFileSync(localPath,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
+ const query={connectionId:'tg',requestId:'new-1'};
+ return {hub,query,input:{...query,localPath,username:'@Example',title:'News',discussionTitle:'Comments',description:'About'}};
+}
+
+test('provision once, verify both directions, recheck with no mutations or local file',async t=>{
+ // Race two callers and then lose the local image. Reconciliation only reads.
+ const actions=[];
+ let linked=true;
+ const {hub,input,query}=provisioning(t,async(action,op,image)=>{
+  actions.push(action);
+  if(action==='verify')return {status:'verified',...query,conversationId:op.conversationId,discussionId:op.discussionId,
+   photoId:'42',username:op.username,broadcastLinked:true,discussionLinked:linked,signaturesOff:true};
+  if(action==='photo')assert.ok(Buffer.isBuffer(image));
+  return {status:'ok',id:action==='broadcast'?'-1001234567890':'-1001234567891',photoId:'42'};
+ });
+ assert.equal((await hub.call('other','channel_ensure',input)).status,'blocked');
+ assert.equal((await hub.call('owner','channel_ensure',{...input,username:'another'})).status,'blocked');
+ assert.equal((await hub.call('owner','channel_ensure',{...input,localPath:import.meta.filename})).status,'failed');
+ assert.equal(actions.length,0);
+ const results=await Promise.all([hub.call('owner','channel_ensure',input),hub.call('owner','channel_ensure',input)]);
+ assert.ok(results.some(r=>r.status==='verified'));
+ rmSync(input.localPath);
+ assert.equal((await hub.call('owner','channel_ensure',input)).status,'verified');
+ assert.equal((await hub.call('owner','channel_ensure',{...input,title:'Changed'})).reason,'idempotency_conflict');
+ assert.equal((await hub.call('owner','channel_result',query)).discussionId,'-1001234567891');
+ linked=false;
+ assert.equal((await hub.call('owner','channel_result',query)).status,'unknown');
+ assert.deepEqual(actions.filter(a=>a!=='verify'),['check','broadcast','discussion','photo','link','publish']);
+});
+
+test('lost creation response fences both request and public username',async t=>{
+ // A caller cannot create a replacement by changing requestId after timeout.
+ const calls=[];
+ const {hub,input,query}=provisioning(t,async action=>{
+  calls.push(action);
+  if(action==='broadcast')throw Error('response lost');
+  return {status:'ok'};
+ });
+ assert.equal((await hub.call('owner','channel_result',query)).status,'failed');
+ for(let i=0;i<2;i++)assert.equal((await hub.call('owner','channel_ensure',input)).status,'unknown');
+ assert.equal((await hub.call('owner','channel_result',query)).status,'unknown');
+ assert.equal((await hub.call('owner','channel_ensure',{...input,requestId:'new-2'})).status,'blocked');
+ assert.deepEqual(calls,['check','broadcast']);
+});

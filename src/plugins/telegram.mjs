@@ -136,6 +136,16 @@ export default {id:'telegram',contractVersion:1,create(settings){
  return {capabilities:{history:true,send:true,attachments:!!settings.mediaRoot,changes:false,kinds:['message'],maxText:4096,maxRichText:30000,formats:['plain','rich_markdown','rich_html'],sendAttachments:!!settings.mediaRoot,mediaTypes:['image','document','voice','audio','video'],mediaCaptionTypes:['image','document','voice','audio','video'],mediaReply:true,maxUploadBytes:25*1024*1024},
  /** Provisioning calls stay in the session-owning bridge; no generic invite API
   * or caller-controlled account is exposed by the Hub. */
+ // Creation is independent of send, deletion and channel management.
+ async provisionChannel(action,op,image){
+  const filename=settings.channelCreationKeyFile;
+  if(!filename||!path.isAbsolute(filename)||!Number.isSafeInteger(Number(settings.selfId))||Number(settings.selfId)<=0)return {status:'blocked',reason:'creation_disabled'};
+  const file=await lstat(filename);
+  if(!file.isFile()||(file.mode&0o077))return {status:'blocked',reason:'creation_disabled'};
+  const capability_key=(await readFile(filename,'utf8')).trim();
+  if(!/^[a-f0-9]{64}$/.test(capability_key))return {status:'blocked',reason:'creation_disabled'};
+  return upstream.call('hub_channel_provision',{...account,action,operation:JSON.stringify(op),capability_key,image:image?.toString('base64')??''});
+ },
  async groupIdentity(){const r=await upstream.call('hub_forum_identity',account);if(!r||typeof r.id!=='string'||typeof r.isSelf!=='boolean'||typeof r.isBot!=='boolean')throw new HubError('group_identity_invalid');return r;},
  async groupStep(v){const r=await upstream.call('hub_forum_step',{operation_key:v.bridgeKey,marker:v.marker,title:v.title,bot_username:v.botUsername,expected_owner_id:v.ownerId,create_uncertain:v.createUncertain??false,action:v.action,...account});if(!r||!['ok','unknown','blocked'].includes(r.status)||r.conversationId!==undefined&&r.conversationId!==null&&!/^-100[1-9]\d*$/.test(r.conversationId))throw new HubError('group_bridge_result_invalid');return r;},
  reconcileMedia,

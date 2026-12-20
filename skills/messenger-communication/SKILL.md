@@ -163,3 +163,14 @@ and expectedUsername. Use a distinct stable requestId per change. On blocked
 stop that action. On unknown or a lost response check the profile and post
 again, never issue a fresh write to resolve uncertainty. Verify photoId,
 description or pinned on the exact post before reporting success.
+
+## New public Telegram broadcast with comments
+
+Only after explicit owner authorization use messenger_channel_ensure with
+connectionId, stable requestId, title, username, description, localPath (PNG
+under the scope uploadRoot, up to 5 MiB), and discussionTitle. A dedicated
+createChannels grant for that username is required. Never broaden permissions
+to unblock a call. Verify both IDs and username with messenger_channel_result
+(connectionId, requestId). Only verified confirms the linked pair and channel
+profile. On unknown inspect the same result, never create a replacement.
+Report blocked or failed to the owner. Creation grants no publishing authority.
