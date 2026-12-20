@@ -29,13 +29,13 @@ export class ChannelComments {
   const provider=this.hub.instances.get(connectionId);
   const base={conversationId,requestId,commentsEnabled:null,discussionId:null};
   const blocked=reason=>({...base,status:'blocked',reason});
-  if(!grant?.read||!(grant.createChannels?.length||grant.channelBotLimit)||connection?.plugin!=='telegram'||!provider?.provisionChannel)return blocked('channel_creation_disabled');
+  if(!grant?.read||!(grant.ownerChannelCreation||grant.createChannels?.length||grant.channelBotLimit)||connection?.plugin!=='telegram'||!provider?.provisionChannel)return blocked('channel_creation_disabled');
   const row=this.db.prepare(`SELECT identity,body FROM channel_provision
    WHERE json_extract(identity,'$[0]')=? AND json_extract(identity,'$[1]')=? AND json_extract(body,'$.conversationId')=?`).get(scope,connectionId,conversationId);
   if(!row)return blocked('channel_not_provisioned');
   const op=JSON.parse(row.body);
   if(op.owner!==String(connection.settings.selfId)||op.status!=='verified'||
-     (!grant.channelBotLimit&&!grant.createChannels.some(name=>name.toLowerCase()===op.username))||
+     (!grant.ownerChannelCreation&&!grant.channelBotLimit&&!grant.createChannels.some(name=>name.toLowerCase()===op.username))||
      (v.expectedUsername&&v.expectedUsername.replace(/^@/,'').toLowerCase()!==op.username))return blocked('channel_identity_mismatch');
   base.discussionId=op.discussionId??null;
   if(v.discussionId&&v.discussionId!==base.discussionId)return blocked('discussion_mismatch');

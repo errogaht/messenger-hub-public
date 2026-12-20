@@ -66,6 +66,17 @@ export class ChannelProvision {
   this.db=hub.store.db;
   this.db.exec('CREATE TABLE IF NOT EXISTS channel_provision(identity TEXT PRIMARY KEY,target TEXT UNIQUE,digest TEXT NOT NULL,body TEXT NOT NULL)');
  }
+ /** Only verified broadcasts from this exact scope/account qualify for
+  * automatic settings access. Discussion IDs and unverified peers do not. */
+ owns(scope,{connectionId,conversationId}){
+  const grant=this.hub.config.scopes[scope]?.connections[connectionId];
+  if(!grant?.ownerChannelCreation||!marked.test(conversationId))return false;
+  const owner=String(this.hub.config.connections[connectionId].settings.selfId);
+  return !!this.db.prepare(`SELECT 1 FROM channel_provision
+   WHERE json_extract(identity,'$[0]')=? AND json_extract(identity,'$[1]')=?
+   AND json_extract(body,'$.owner')=? AND json_extract(body,'$.conversationId')=?
+   AND json_extract(body,'$.status')='verified'`).get(scope,connectionId,owner,conversationId);
+ }
  async call(scope,method,input){
   const ensure=method==='channel_ensure';
   const v=(ensure?provisionInput:provisionResult).parse(input);
@@ -74,14 +85,14 @@ export class ChannelProvision {
   const connection=this.hub.config.connections[connectionId];
   const provider=this.hub.instances.get(connectionId);
   const blocked=reason=>({status:'blocked',requestId,reason});
-  if(!grant?.read||!(grant.createChannels?.length||grant.channelBotLimit)||connection?.plugin!=='telegram'||!provider?.provisionChannel)return blocked('channel_creation_disabled');
+  if(!grant?.read||!(grant.ownerChannelCreation||grant.createChannels?.length||grant.channelBotLimit)||connection?.plugin!=='telegram'||!provider?.provisionChannel)return blocked('channel_creation_disabled');
   const identity=key(scope,connectionId,requestId);
   const lookup=()=>this.db.prepare('SELECT * FROM channel_provision WHERE identity=?').get(identity);
   const row=lookup();
   const saved=row&&JSON.parse(row.body);
   const username=ensure?v.username.replace(/^@/,'').toLowerCase():saved?.username;
   if(!username)return {status:'failed',requestId,reason:'request_not_found'};
-  if(!grant.channelBotLimit&&!grant.createChannels.some(name=>name.toLowerCase()===username))return blocked('username_not_granted');
+  if(!grant.ownerChannelCreation&&!grant.channelBotLimit&&!grant.createChannels.some(name=>name.toLowerCase()===username))return blocked('username_not_granted');
   const digest=hash({...v,username});
   if(ensure&&row&&row.digest!==digest)return blocked('idempotency_conflict');
   const owner=String(connection.settings.selfId);

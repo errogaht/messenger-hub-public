@@ -208,3 +208,60 @@ test('bot credential is isolated, bounded across usernames and restricted to its
  config.scopes.bot.connections.tg.conversations='*';
  assert.throws(()=>new Hub(config,{telegram:plugin},new Store(':memory:')),/channel_bot_scope_invalid/);
 });
+
+test('owner can provision an unlisted name, manage its exact broadcast and publish unsigned posts',async t=>{
+ // Inject only Telegram I/O. Run the normal Hub configuration, journal,
+ // provider adapter, settings checks and send receipt path.
+ const {hub:seed,input}=provisioning(t,async()=>assert.fail());
+ const config=structuredClone(seed.config);
+ const connectionId='telegram-main',conversationId='-1001234567899';
+ const target={connectionId,conversationId};
+ const ownerGrant={read:true,send:true,conversations:'*',ownerChannelCreation:true};
+ config.connections={[connectionId]:{plugin:'telegram',label:'test',settings:{selfId:'9'}}};
+ config.scopes={personal:{token:'p'.repeat(40),connections:{[connectionId]:ownerGrant}},
+  other:{token:'o'.repeat(40),connections:{[connectionId]:{read:true,send:true,conversations:'*'}}}};
+ const telegram=(await import('../src/plugins/telegram.mjs')).default;
+ const posts=[];
+ const plugin={...telegram,create:settings=>{
+  const instance=telegram.create({...settings,upstreamClient:{call:async(method,args)=>{
+   assert.equal(args.chat_id,conversationId);
+   if(method==='hub_native_history')return {items:posts};
+   if(method==='send_message'){
+    posts.push({id:'1',conversationId,direction:'outbound',senderId:conversationId,text:args.message,replyTo:null});
+    return 'Message sent successfully.';
+   }
+   assert.fail(method);
+  }}});
+  instance.close=async()=>{};
+  instance.provisionChannel=async(action,op)=>{
+   if(action==='verify')return {status:'verified',conversationId,discussionId:null,username:op.username,
+    photoId:'42',broadcastLinked:false,discussionLinked:false,signaturesOff:true};
+   if(action==='comments_read')return {status:'verified',conversationId,discussionId:null,username:op.username,commentsEnabled:false};
+   return {status:'ok',id:conversationId,photoId:'42'};
+  };
+  instance.channel=async(method,v)=>({status:'verified',profile:{...profile,conversationId,username:'newname',description:v.description,messageId:null,pinned:null}});
+  return instance;
+ }};
+ const hub=new Hub(config,{telegram:plugin},new Store(':memory:'));
+ t.after(()=>hub.close());
+ const dir=hub.outbound.uploadRoot('personal');
+ mkdirSync(dir,{recursive:true});
+ const localPath=path.join(dir,'avatar.png');
+ writeFileSync(localPath,readFileSync(input.localPath));
+ const create={...input,connectionId,username:'newname',localPath,commentsEnabled:false};
+ assert.equal((await hub.call('other','channel_ensure',create)).status,'blocked');
+ assert.equal((await hub.call('personal','channel_ensure',create)).status,'verified');
+ const query={connectionId,requestId:create.requestId};
+ assert.equal((await hub.call('personal','channel_result',query)).conversationId,conversationId);
+ assert.equal((await hub.call('other','channel_result',query)).status,'blocked');
+ const named={...target,expectedUsername:'newname'};
+ assert.equal((await hub.call('personal','channel_comments_get',named)).commentsEnabled,false);
+ assert.equal((await hub.call('personal','channel_set_description',{...named,requestId:'edit',description:'new'})).status,'verified');
+ await assert.rejects(hub.call('other','channel_profile',named),/not_authorized/);
+ await assert.rejects(hub.call('personal','channel_profile',{...target,conversationId:'-1001111111111'}),/not_authorized/);
+ const post={...target,text:'Example',requestId:'publish'};
+ for(let i=0;i<2;i++)assert.equal((await hub.call('personal','send_raw',post)).status,'sent');
+ assert.equal(posts.length,1);
+ config.scopes.other.connections[connectionId].ownerChannelCreation=true;
+ assert.throws(()=>new Hub(config,{telegram:plugin},new Store(':memory:')),/owner_channel_scope_invalid/);
+});

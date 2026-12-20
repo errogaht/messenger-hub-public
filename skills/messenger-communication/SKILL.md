@@ -168,8 +168,12 @@ description or pinned on the exact post before reporting success.
 
 Only after explicit owner authorization use messenger_channel_ensure with
 connectionId, stable requestId, title, username, description, localPath (PNG
-under the scope uploadRoot, up to 5 MiB), and discussionTitle. Use a dedicated
-createChannels grant or the isolated channelBotLimit credential. Never broaden permissions
+under the scope uploadRoot, up to 5 MiB), and discussionTitle. For the standard owner MCP on telegram-main, check
+connections.capabilities.ownerChannelCreation. When true, use any available
+username directly, with no extra per-name approval. Verified broadcasts in
+this account's creation journal support settings and comments. Use the existing
+send permission for authorized posts. Other credentials use createChannels
+or the isolated channelBotLimit grant. Never broaden permissions
 to unblock a call. Verify both IDs and username with messenger_channel_result
 (connectionId, requestId). Only verified confirms the requested channel state. On unknown inspect the same result, never create a replacement.
 Report blocked or failed to the owner. Creation grants no publishing authority.

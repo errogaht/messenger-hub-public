@@ -108,8 +108,8 @@ export default {id:'telegram',contractVersion:1,create(settings){
   const filename=telegramDownloadPath(r);
   return boundedPath(filename,settings.mediaRoot,v.maxBytes);
  };
- const history=async({conversationId,cursor,limit,includeMetadata=true,topicId})=>{
-  if(nativeRead(conversationId)&&!topicId){if(cursor&&!/^nh:\d+$/.test(cursor))throw new HubError('native_history_cursor_invalid');const r=await upstream.call('hub_native_history',{...args(conversationId),limit,offset_id:cursor?Number(cursor.slice(3)):0});if(!Array.isArray(r?.items))throw new HubError('native_history_shape');return {...r,next:r.next?'nh:'+r.next:null,order:'numeric'};}
+ const history=async({conversationId,cursor,limit,includeMetadata=true,topicId,ownedBroadcast=false})=>{
+  if((ownedBroadcast||nativeRead(conversationId))&&!topicId){if(cursor&&!/^nh:\d+$/.test(cursor))throw new HubError('native_history_cursor_invalid');const r=await upstream.call('hub_native_history',{...args(conversationId),limit,offset_id:cursor?Number(cursor.slice(3)):0});if(!Array.isArray(r?.items))throw new HubError('native_history_shape');return {...r,next:r.next?'nh:'+r.next:null,order:'numeric'};}
 
   if(topicId){const r=await upstream.call('hub_topic_history',{...args(conversationId),topic_id:Number(topicId),limit,offset_id:cursor?Number(cursor):0});if(!Array.isArray(r?.items))throw new HubError('topic_history_shape');return {items:includeMetadata?await metadata(r.items):r.items,next:r.next,complete:r.complete,order:'numeric'};}
   if(!/^-?\d+$/.test(conversationId))throw new HubError('conversation_invalid');
@@ -123,7 +123,7 @@ export default {id:'telegram',contractVersion:1,create(settings){
   if(!evidence.candidateId)return {status:'unknown',messageId:null};
   const raw=await upstream.call('get_message_context',{...args(v.conversationId),message_id:Number(evidence.candidateId),context_size:0});
   const row=(Array.isArray(raw)?raw:raw?.results)?.find(m=>String(m.id)===String(evidence.candidateId)&&m.is_target);
-  if(!row||String(row.sender_id)!==String(settings.selfId)||String(row.reply_to??'')!==String(v.replyTo??'')||!((row.text??'')===v.caption||v.caption===''&&row.text==='[empty]'))return {status:'unknown',messageId:null};
+  if(!row||!(String(row.sender_id)===String(settings.selfId)||v.ownedBroadcast&&String(row.sender_id)===v.conversationId)||String(row.reply_to??'')!==String(v.replyTo??'')||!((row.text??'')===v.caption||v.caption===''&&row.text==='[empty]'))return {status:'unknown',messageId:null};
   const media=await attachmentInfo({conversationId:v.conversationId,messageId:String(evidence.candidateId)});
   const expected=['voice','audio'].includes(v.type)?'audio':v.type;
   return media?.kind===expected?{status:'sent',messageId:String(evidence.candidateId),replyVerification:v.replyTo?'confirmed':'not_requested'}:{status:'unknown',messageId:null};
@@ -267,8 +267,11 @@ export default {id:'telegram',contractVersion:1,create(settings){
   const next=offset+limit<rows.length?String(offset+limit):null;
   return {items:rows.slice(offset,offset+limit).map(x=>({id:String(x.id),title:x.name||[x.first_name,x.last_name].filter(Boolean).join(' ')||String(x.id),kind:'direct',canSend:true})),next,complete:next===null&&(!query||rows.length<50)};
  },
- async send(v,{checkpoint=()=>{}}={}){v=await topicRoute(v);
-  const before=await history({...v,cursor:null,limit:100,includeMetadata:false}),max=Math.max(0,...before.items.map(x=>Number(x.id)));
+ async send(v,{checkpoint=()=>{},ownedBroadcast=false}={}){
+  // Unsigned broadcasts use the channel as sender. For plain posts rely on
+  // Telegram's native outgoing flag, never infer authorship from text alone.
+  v=await topicRoute(v);
+  const before=await history({...v,cursor:null,limit:100,includeMetadata:false,ownedBroadcast}),max=Math.max(0,...before.items.map(x=>Number(x.id)));
   // Rich transport returns a server-correlated ID. Plain text matching is invalid
   // for rendered blocks (headings/tables/details no longer equal source markup).
   let response;
@@ -293,13 +296,13 @@ export default {id:'telegram',contractVersion:1,create(settings){
     const target=rows?.find(x=>String(x.id)===String(ids[0])&&x.is_target===true);
     const rich=target?.rich_message;
     const sender=String(target?.sender_id??/\[id=(-?\d+)\]/.exec(target?.sender??'')?.[1]);
-    if(sender===String(settings.selfId)&&String(target.reply_to??'')===String(v.replyTo??'')&&rich?.part===false&&Array.isArray(rich.blocks)&&rich.blocks.length&&hasRichStructure(v.text,v.format,rich.blocks)){
+    if((sender===String(settings.selfId)||ownedBroadcast&&sender===v.conversationId)&&String(target.reply_to??'')===String(v.replyTo??'')&&rich?.part===false&&Array.isArray(rich.blocks)&&rich.blocks.length&&hasRichStructure(v.text,v.format,rich.blocks)){
      return {status:'sent',messageId:String(ids[0])};
     }
    }catch{/* A missing readback is uncertainty, never permission to send again. */}
    return {status:'unknown',messageId:null};
   }
-  const after=await history({...v,cursor:null,limit:100,includeMetadata:false});
+  const after=await history({...v,cursor:null,limit:100,includeMetadata:false,ownedBroadcast});
   const found=after.items.filter(x=>Number(x.id)>max&&x.direction==='outbound'&&x.text===v.text&&x.replyTo===(v.replyTo??null));
   return found.length===1?{status:'sent',messageId:found[0].id}:{status:'unknown',messageId:null};
  },

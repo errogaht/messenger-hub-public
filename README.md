@@ -695,11 +695,23 @@ Hub выставляет описание и фото канала, выключ
 
 По умолчанию создание отключено. Для включения после одобрения владельца нужны
 Telegram bridge с модулями delete и channel, настроенный media, selfId, read и
-отдельный список разрешённых username без @ в `scopes.<scope>.connections.<id>.createChannels`.
+разрешение на создание. Варианты включают список username без @ в
+`scopes.<scope>.connections.<id>.createChannels`, режим владельца и изолированный scope бота.
 Для bridge нужен отдельный ключ из 64 строчных hex-символов в
 `~/.config/messenger-hub/telegram-channel-create.key` с правами 0600.
 Укажите его абсолютный путь в settings.channelCreationKeyFile. Перезапустите Hub
-и bridge. Права на управление созданным каналом задаются отдельно.
+и bridge. Для списка username права управления задаются отдельно.
+
+В режиме владельца установите `ownerChannelCreation: true` только в
+`scopes.personal.connections.telegram-main`. Требуются уникальный токен,
+read, send и conversations со значением `*`. Штатный MCP владельца принимает
+любое доступное обычное имя без отдельного согласования username. Все клиенты
+этого credential получают одинаковые права. После verified журнал автоматически
+разрешает настройки и комментарии для созданного broadcast на том же аккаунте.
+Для остальных каналов настройки по-прежнему требуют manageChannels.
+Публикации используют штатные send и send_media. Для постов без подписи
+проверяется исходящее сообщение или полученный от Telegram ID публикации.
+Чтобы отключить режим владельца, уберите флаг и перезапустите Hub.
 
 `messenger_channel_result` принимает connectionId и requestId. При verified
 оба метода возвращают requestId, conversationId, username без @, commentsEnabled и discussionId.

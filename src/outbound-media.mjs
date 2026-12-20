@@ -52,7 +52,7 @@ export class OutboundMedia {
   const op={status:'unknown',input:v,fileId:file.fileId,sha256:file.sha256,evidence:{startedAt:new Date().toISOString()}};
   this.db.prepare('INSERT INTO media_sends VALUES(?,?,?)').run(identity,digest,JSON.stringify(op));
   const checkpoint=e=>{if(Object.hasOwn(e,'effectiveReplyTo'))op.effectiveInput={...(op.effectiveInput??op.input),replyTo:e.effectiveReplyTo};if(e.replyFallback)op.replyFallback=e.replyFallback;op.evidence={...op.evidence,...e};this.save(identity,op);};
-  try{const resolved=await this.hub.optionalReply(scope,v);op.effectiveInput=resolved.input;op.replyFallback=resolved.replyFallback;this.save(identity,op);op.submissionStarted=true;this.save(identity,op);Object.assign(op,await instance.sendMedia({...resolved.input,path:file.path,filename:file.filename,mimeType:file.mimeType,size:file.size},{checkpoint}));}
+  try{const resolved=await this.hub.optionalReply(scope,v);op.effectiveInput=resolved.input;op.replyFallback=resolved.replyFallback;this.save(identity,op);op.submissionStarted=true;this.save(identity,op);Object.assign(op,await instance.sendMedia({...resolved.input,ownedBroadcast:this.hub.provision.owns(scope,v),path:file.path,filename:file.filename,mimeType:file.mimeType,size:file.size},{checkpoint}));}
   catch(e){op.diagnostic=diagnostic(e,'send');if(!op.submissionStarted||e instanceof HubError&&e.details?.messageCreated===false)op.status='failed';}
   this.save(identity,op);return this.public(op);
  }
@@ -63,7 +63,7 @@ export class OutboundMedia {
   // Pinned legacy quote guards ran before any upload, so correcting their
   // receipt needs no provider write or re-upload.
   if(op.status==='unknown'&&op.diagnostic?.code==='reply_not_in_context'&&['telegram','whatsapp'].includes(this.hub.config.connections[v.connectionId].plugin)){op.status='failed';this.save(identity,op);}
-  if((op.status==='unknown'||op.replyVerification==='unavailable')&&instance.reconcileMedia){try{const r=await instance.reconcileMedia(op.effectiveInput??op.input,op.evidence);if(r.status==='sent'){Object.assign(op,r);delete op.diagnostic;this.save(identity,op);}}catch{/* Never resend while investigating uncertain media. */}}
+  if((op.status==='unknown'||op.replyVerification==='unavailable')&&instance.reconcileMedia){try{const r=await instance.reconcileMedia({...(op.effectiveInput??op.input),ownedBroadcast:this.hub.provision.owns(scope,v)},op.evidence);if(r.status==='sent'){Object.assign(op,r);delete op.diagnostic;this.save(identity,op);}}catch{/* Never resend while investigating uncertain media. */}}
   return this.public(op);
  }
 }

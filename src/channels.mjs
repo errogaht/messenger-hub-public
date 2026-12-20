@@ -18,8 +18,7 @@ const profile=z.object({conversationId:channelId,username:z.string().nullable(),
  photoId:z.string().nullable(),creator:z.boolean(),canChangeInfo:z.boolean(),canPin:z.boolean(),
  messageId:messageId.nullable(),pinned:z.boolean().nullable(),topPinnedId:z.string().nullable()});
 
-/** Channel management needs an explicit broadcast grant even for send-enabled
- * scopes. Only the bridge sees the account and checks current Telegram rights. */
+/** Management requires a listed peer or the verified owner creation journal. Only the bridge sees the account and checks current Telegram rights. */
 export class Channels {
  constructor(hub){
   this.hub=hub;
@@ -28,7 +27,7 @@ export class Channels {
  }
  eligible(scope,connectionId,method){
   const grant=this.hub.config.scopes[scope]?.connections[connectionId];
-  return !!grant?.read&&!!grant.manageChannels?.length&&(method==='channel_profile'||grant.send)
+  return !!grant?.read&&!!(grant.manageChannels?.length||grant.ownerChannelCreation)&&(method==='channel_profile'||grant.send)
    &&(method!=='channel_set_avatar'||!!this.hub.outbound)
    &&this.hub.config.connections[connectionId]?.plugin==='telegram'&&!!this.hub.instances.get(connectionId)?.channel;
  }
@@ -36,7 +35,7 @@ export class Channels {
   const v=channelInputs[method].parse(input);
   const writing=method!=='channel_profile';
   const {instance,scope:grant}=this.hub.access(scope,v.connectionId,v.conversationId,writing);
-  if(!this.eligible(scope,v.connectionId,method)||!grant.manageChannels.includes(v.conversationId))throw new HubError('not_authorized');
+  if(!this.eligible(scope,v.connectionId,method)||!(grant.manageChannels?.includes(v.conversationId)||this.hub.provision.owns(scope,v)))throw new HubError('not_authorized');
   const identity=key(scope,v.connectionId,v.requestId),digest=hash({method,...v});
   const prior=()=>{
    const row=this.db.prepare('SELECT * FROM channel_actions WHERE identity=?').get(identity);
