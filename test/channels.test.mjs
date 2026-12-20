@@ -1,4 +1,4 @@
-import {mkdtempSync,rmSync,mkdirSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync,mkdirSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -132,4 +132,79 @@ test('lost creation response fences both request and public username',async t=>{
  assert.equal((await hub.call('owner','channel_result',query)).status,'unknown');
  assert.equal((await hub.call('owner','channel_ensure',{...input,requestId:'new-2'})).status,'blocked');
  assert.deepEqual(calls,['check','broadcast']);
+});
+
+test('comments are optional, linked once, retained while off and protected against substitution',async t=>{
+ // Use the journal across independent operations, including a lost native reply.
+ const conversationId='-1001234567890',discussionId='-1001234567891';
+ let enabled=false,created=0,lose=false;
+ const actions=[];
+ const {hub,input,query}=provisioning(t,async(action,op)=>{
+  actions.push(action);
+  if(action==='verify')return {status:'verified',conversationId,discussionId:op.discussionId,username:op.username,
+   photoId:'42',broadcastLinked:enabled,discussionLinked:enabled,signaturesOff:true};
+  if(action==='comments_read')return {status:'verified',conversationId,discussionId:op.discussionId,username:op.username,commentsEnabled:enabled};
+  if(action==='comments_create'){created++;return {status:'ok',id:discussionId};}
+  if(action==='comments_link'||action==='comments_unlink'){
+   assert.equal(op.discussionId,discussionId);
+   enabled=action==='comments_link';
+   if(lose)throw Error('lost');
+  }
+  return {status:'ok',id:conversationId,photoId:'42'};
+ });
+ const result=await hub.call('owner','channel_ensure',{...input,commentsEnabled:false});
+ assert.equal(result.status,'verified');
+ assert.equal(result.commentsEnabled,false);
+ assert.equal(result.discussionId,null);
+ assert(!actions.includes('discussion'));
+ const target={connectionId:'tg',conversationId,expectedUsername:'example'};
+ const set=(requestId,enabled,extra={})=>hub.call('owner','channel_comments_set',{...target,requestId,enabled,...extra});
+ assert.equal((await set('spoof',true,{discussionId})).status,'blocked');
+ assert.equal((await set('rename',true,{expectedUsername:'other'})).status,'blocked');
+ assert.equal((await set('on',true)).discussionId,discussionId);
+ assert.equal((await set('on',false)).reason,'idempotency_conflict');
+ assert.equal((await set('off',false)).commentsEnabled,false);
+ assert.equal((await hub.call('owner','channel_comments_get',target)).discussionId,discussionId);
+ assert.equal((await hub.call('owner','channel_result',query)).commentsEnabled,false);
+ assert.equal((await set('bad',true,{discussionId:'-1001111111111'})).status,'blocked');
+ lose=true;
+ assert.equal((await set('again',true)).status,'unknown');
+ const receipt=await hub.call('owner','channel_comments_result',{connectionId:'tg',conversationId,requestId:'again'});
+ assert.equal(receipt.status,'verified');
+ assert.equal(receipt.commentsEnabled,true);
+ assert.equal((await set('off',false)).commentsEnabled,false);
+ assert.equal(enabled,true);
+ assert.equal(created,1);
+ assert.equal(actions.filter(a=>a==='comments_link').length,2);
+});
+
+test('bot credential is isolated, bounded across usernames and restricted to its own broadcasts',async t=>{
+ // No wildcard chat access or admin rights are required for automatic creation.
+ const {hub,input}=provisioning(t,async()=>assert.fail());
+ const config=structuredClone(hub.config);
+ config.scopes.bot={token:'z'.repeat(40),connections:{tg:{read:true,conversations:[],channelBotLimit:1}}};
+ const plugin={...hub.plugins.telegram,create:()=>({...hub.plugins.telegram.create(),provisionChannel:async(action,op)=>{
+  if(action==='verify')return {status:'verified',conversationId:op.conversationId,discussionId:null,username:op.username,
+   photoId:'42',broadcastLinked:false,discussionLinked:false,signaturesOff:true};
+  return {status:'ok',id:'-1001234567890',photoId:'42'};
+ }})};
+ const bot=new Hub(config,{telegram:plugin},new Store(':memory:'));
+ t.after(()=>bot.close());
+ const server=createMcp(bot,'bot');
+ const tools=(await bot.call('bot','schema')).tools.map(tool=>tool.name);
+ assert.ok(tools.includes('messenger_channel_comments_set'));
+ assert.ok(!tools.includes('messenger_send_raw'));
+ await server.close();
+ await assert.rejects(bot.call('bot','history',{}),/not_authorized/);
+ const dir=bot.outbound.uploadRoot('bot');
+ mkdirSync(dir,{recursive:true});
+ const localPath=path.join(dir,'avatar.png');
+ writeFileSync(localPath,readFileSync(input.localPath));
+ const results=await Promise.all(['oneaa','twobb'].map(username=>bot.call('bot','channel_ensure',
+  {...input,username,requestId:username,localPath,commentsEnabled:false})));
+ assert.equal(results.filter(r=>r.status==='verified').length,1);
+ assert.equal(results.filter(r=>r.reason==='channel_limit_reached').length,1);
+ assert.equal((await bot.call('owner','channel_comments_get',{connectionId:'tg',conversationId:'-1001234567890',expectedUsername:'oneaa'})).status,'blocked');
+ config.scopes.bot.connections.tg.conversations='*';
+ assert.throws(()=>new Hub(config,{telegram:plugin},new Store(':memory:')),/channel_bot_scope_invalid/);
 });

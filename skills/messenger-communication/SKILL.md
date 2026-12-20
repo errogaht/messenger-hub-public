@@ -168,9 +168,18 @@ description or pinned on the exact post before reporting success.
 
 Only after explicit owner authorization use messenger_channel_ensure with
 connectionId, stable requestId, title, username, description, localPath (PNG
-under the scope uploadRoot, up to 5 MiB), and discussionTitle. A dedicated
-createChannels grant for that username is required. Never broaden permissions
+under the scope uploadRoot, up to 5 MiB), and discussionTitle. Use a dedicated
+createChannels grant or the isolated channelBotLimit credential. Never broaden permissions
 to unblock a call. Verify both IDs and username with messenger_channel_result
-(connectionId, requestId). Only verified confirms the linked pair and channel
-profile. On unknown inspect the same result, never create a replacement.
+(connectionId, requestId). Only verified confirms the requested channel state. On unknown inspect the same result, never create a replacement.
 Report blocked or failed to the owner. Creation grants no publishing authority.
+
+Omitting commentsEnabled creates a linked discussion. Use commentsEnabled=false
+for a standalone channel, still supply discussionTitle for later use.
+Read messenger_channel_comments_get(connectionId, conversationId, expectedUsername)
+before toggling. Use messenger_channel_comments_set with the same route,
+expectedUsername, a stable requestId and enabled. Optional discussionId only
+asserts the stored ID. Keep the saved discussionId while disconnected. Never
+replace a missing or mismatched group. Reconcile uncertainty using
+messenger_channel_comments_result(connectionId, conversationId, requestId).
+Use get for current state, result for the historical operation.

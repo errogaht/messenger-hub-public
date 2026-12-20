@@ -106,13 +106,65 @@ async def owned(client, marked_id, title, broadcast):
     """Only revisit creator-owned peers returned by this operation."""
     peer = await client.get_entity(int(marked_id))
     if (not isinstance(peer, types.Channel) or not peer.creator or peer.left or
-            str(utils.get_peer_id(peer)) != marked_id or peer.title != title or
+            str(utils.get_peer_id(peer)) != marked_id or (title is not None and peer.title != title) or
             bool(peer.broadcast) != broadcast or bool(peer.megagroup) == broadcast):
         raise ValueError("unexpected_peer")
     full = (await client(functions.channels.GetFullChannelRequest(peer))).full_chat
     if full.id != peer.id:
         raise ValueError("unexpected_full")
     return peer, full
+
+
+class CheckAvailableUsername(functions.channels.CheckUsernameRequest):
+    """Telethon's generic peer resolver cannot convert InputChannelEmpty."""
+    def __init__(self, username):
+        super().__init__(types.InputChannelEmpty(), username)
+
+    async def resolve(self, client, utils):
+        # The empty input is already the complete TL value for a new channel.
+        return None
+
+
+class UnlinkDiscussion(functions.channels.SetDiscussionGroupRequest):
+    """Resolve the broadcast normally but retain the native empty group."""
+    def __init__(self, channel):
+        super().__init__(channel, types.InputChannelEmpty())
+
+    async def resolve(self, client, utils):
+        self.broadcast = utils.get_input_channel(await client.get_input_entity(self.broadcast))
+
+
+async def comments(client, action, op, channel, info):
+    """Treat the saved peer IDs as authority. An unexpected native link must
+    never be detached, replaced or imported as the original discussion."""
+    if (channel.username or "").lower() != op["username"]:
+        return blocked("username_changed")
+    group, discussion = None, None
+    if op.get("discussionId"):
+        group, discussion = await owned(client, op["discussionId"], None, False)
+        if group.username or group.id == channel.id:
+            return blocked("unexpected_discussion")
+    enabled = bool(info.linked_chat_id)
+    if enabled:
+        if not group or info.linked_chat_id != group.id or discussion.linked_chat_id != channel.id:
+            return blocked("link_conflict")
+    elif discussion and discussion.linked_chat_id:
+        return blocked("link_conflict")
+    if action == "comments_read":
+        return dict(status="verified", conversationId=op["conversationId"], username=op["username"],
+                    discussionId=op.get("discussionId"), commentsEnabled=enabled)
+    if action == "comments_create" and not group and not enabled:
+        return await create_peer(client, op["discussionTitle"], "", False)
+    if action == "comments_unlink" and enabled:
+        # Empty group removes only this association, preserving every message.
+        await client(UnlinkDiscussion(channel))
+    elif action == "comments_link" and group and not enabled:
+        if discussion.hidden_prehistory:
+            await client(functions.channels.TogglePreHistoryHiddenRequest(group, enabled=False))
+        await client(functions.channels.SetDiscussionGroupRequest(channel, group))
+    else:
+        return blocked("state_changed")
+    return {"status": "ok"}
 
 
 async def provision(client, action, op, image):
@@ -123,12 +175,15 @@ async def provision(client, action, op, image):
     username = op["username"]
     if action == "check":
         try:
-            available = await client(functions.channels.CheckUsernameRequest(types.InputChannelEmpty(), username))
+            available = await client(CheckAvailableUsername(username))
         except (errors.UsernameInvalidError, errors.UsernameOccupiedError, errors.UsernamePurchaseAvailableError):
             return blocked("username_unavailable")
         return {"status": "ok"} if available else blocked("username_unavailable")
     if action == "broadcast":
         return await create_peer(client, op["title"], op["description"], True)
+    if action.startswith("comments_"):
+        channel, info = await owned(client, op["conversationId"], None, True)
+        return await comments(client, action, op, channel, info)
     channel, info = await owned(client, op["conversationId"], op["title"], True)
     if hashlib.sha256((info.about or "").encode()).hexdigest() != op["descriptionHash"]:
         return blocked("description_mismatch")
@@ -136,9 +191,13 @@ async def provision(client, action, op, image):
         if info.linked_chat_id or channel.username:
             return blocked("broadcast_changed")
         return await create_peer(client, op["discussionTitle"], "", False)
-    group, discussion = await owned(client, op["discussionId"], op["discussionTitle"], False)
-    if group.id == channel.id or group.username:
-        return blocked("unexpected_discussion")
+    group, discussion = None, None
+    if op.get("discussionId"):
+        group, discussion = await owned(client, op["discussionId"], op["discussionTitle"], False)
+        if group.id == channel.id or group.username:
+            return blocked("unexpected_discussion")
+    elif op.get("commentsEnabled", True):
+        return blocked("discussion_missing")
     if action == "photo":
         if getattr(info.chat_photo, "id", None):
             return blocked("avatar_changed")
@@ -155,20 +214,26 @@ async def provision(client, action, op, image):
     if str(getattr(info.chat_photo, "id", None)) != op["photoId"]:
         return blocked("avatar_mismatch")
     if action == "link":
-        if info.linked_chat_id or discussion.linked_chat_id or channel.username:
+        if info.linked_chat_id or (discussion and discussion.linked_chat_id) or channel.username:
             return blocked("link_conflict")
         if channel.signatures or channel.signature_profiles:
             await client(functions.channels.ToggleSignaturesRequest(channel, signatures_enabled=False, profiles_enabled=False))
+        if not group:
+            return {"status": "ok"}
         if discussion.hidden_prehistory:
             await client(functions.channels.TogglePreHistoryHiddenRequest(group, enabled=False))
         await client(functions.channels.SetDiscussionGroupRequest(channel, group))
         return {"status": "ok"}
     # Public visibility comes last, after checking both directions and the photo.
-    proof = dict(conversationId=str(utils.get_peer_id(channel)), discussionId=str(utils.get_peer_id(group)),
+    proof = dict(conversationId=str(utils.get_peer_id(channel)), discussionId=str(utils.get_peer_id(group)) if group else None,
                  username=(channel.username or "").lower(), photoId=str(info.chat_photo.id),
-                 broadcastLinked=info.linked_chat_id == group.id, discussionLinked=discussion.linked_chat_id == channel.id,
+                 broadcastLinked=bool(group and info.linked_chat_id == group.id),
+                 discussionLinked=bool(discussion and discussion.linked_chat_id == channel.id),
                  signaturesOff=not channel.signatures and not channel.signature_profiles)
-    if not (proof["broadcastLinked"] and proof["discussionLinked"] and proof["signaturesOff"]):
+    if (not proof["signaturesOff"] or proof["broadcastLinked"] != proof["discussionLinked"]
+            or (info.linked_chat_id and not proof["broadcastLinked"])
+            or (discussion and discussion.linked_chat_id and not proof["discussionLinked"])
+            or (action == "publish" and proof["broadcastLinked"] != op.get("commentsEnabled", True))):
         return {"status": "unknown"}
     if action == "publish" and not channel.username:
         await client(functions.channels.UpdateUsernameRequest(channel, username))

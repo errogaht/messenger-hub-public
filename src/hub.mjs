@@ -1,3 +1,4 @@
+import {ChannelComments,commentsInputs,botMethods} from './channel-comments.mjs';
 import {ChannelProvision,publicName} from './channel-provision.mjs';
 import {Channels,channelId,channelInputs} from './channels.mjs';
 import {resolveReadRoute} from './telegram-address.mjs';
@@ -28,7 +29,7 @@ import {timingSafeEqual} from 'node:crypto';
 import {id,ref,route,page,attachment,conversation,capabilities,sendInput,receipt,HubError} from './contracts.mjs';
 
 /** Grants are server-side identities. AGENTS.md is workflow guidance, never tenant authorization. */
-const grant=z.object({read:z.boolean().default(true),send:z.boolean().default(false),conversations:z.union([z.literal('*'),z.array(ref)]),profiles:z.boolean().default(false),createChannels:z.array(publicName).max(100).optional(),manageChannels:z.array(channelId).max(100).optional(),deleteConversations:z.array(deletePeer).max(100).optional(),deleteGroupConversations:z.array(deleteGroupPeer).max(100).optional(),groups:groupGrant.optional()}).strict();
+const grant=z.object({read:z.boolean().default(true),send:z.boolean().default(false),conversations:z.union([z.literal('*'),z.array(ref)]),profiles:z.boolean().default(false),channelBotLimit:z.number().int().min(1).max(100).optional(),createChannels:z.array(publicName).max(100).optional(),manageChannels:z.array(channelId).max(100).optional(),deleteConversations:z.array(deletePeer).max(100).optional(),deleteGroupConversations:z.array(deleteGroupPeer).max(100).optional(),groups:groupGrant.optional()}).strict();
 export const configSchema=z.object({version:z.literal(1),port:z.number().int().min(1024).max(65535).default(8792),store:z.string(),cache:cacheConfig.optional(),native:nativeConfig.optional(),inbox:inboxConfig.optional(),groupProvisioning:groupConfig.optional(),assistant:assistantConfig.optional(),media:mediaConfig.optional(),videoReview:videoConfig,readStore:z.string().optional(),plugins:z.record(id,z.string()),connections:z.record(id,z.object({plugin:id,label:z.string(),settings:z.record(z.string(),z.unknown())}).strict()),scopes:z.record(id,z.object({token:z.string().min(32),inbox:inboxGrant.optional(),assistant:z.boolean().default(false),contactAdmin:z.boolean().default(false),connections:z.record(id,grant)}).strict())}).strict();
 
 export async function loadPlugins(config){
@@ -57,13 +58,26 @@ export class Hub {
       this.instances.set(name,instance);
     }
     for(const scope of Object.values(this.config.scopes))for(const connection of Object.keys(scope.connections))if(!this.instances.has(connection))throw new HubError('scope_connection_missing');
+    // A bot grant is valid only on its own credential, with no chat access.
+    this.channelBots=new Set();
+    for(const [name,scope] of Object.entries(this.config.scopes)){
+      const entries=Object.entries(scope.connections);
+      for(const [connection,g] of entries){
+        if(!g.channelBotLimit)continue;
+        if(name==='personal'||entries.length!==1||this.config.connections[connection].plugin!=='telegram'||
+           !g.read||g.send||g.conversations.length||g.profiles||g.groups||g.createChannels||g.manageChannels||
+           g.deleteConversations||g.deleteGroupConversations||scope.assistant||scope.contactAdmin||scope.inbox||
+           Object.values(this.config.scopes).some(other=>other!==scope&&other.token===scope.token))throw new HubError('channel_bot_scope_invalid');
+        this.channelBots.add(name);
+      }
+    }
     this.media=this.config.media?new MediaService(this,this.config.media,dependencies.media):null;
     this.video=this.media?new VideoReview(this,this.config.videoReview,dependencies.videoReview):null;
     this.outbound=this.media?new OutboundMedia(this):null;
     this.readTools=new ReadTools(this,this.config.readStore??(this.config.store===':memory:'?':memory:':this.config.store+'.reads'),dependencies.readTools);
     this.responsePages=new ResponsePages(this,this.readTools.db);
     this.contactAgent=this.config.assistant?new ContactAgent(this,this.config.assistant,dependencies):null;
-    this.groups=new Groups(this,dependencies.groups);this.markers=new MessageMarkers(this);this.deletion=new MessageDeletion(this);this.channels=new Channels(this);this.provision=new ChannelProvision(this);
+    this.groups=new Groups(this,dependencies.groups);this.markers=new MessageMarkers(this);this.deletion=new MessageDeletion(this);this.channels=new Channels(this);this.provision=new ChannelProvision(this);this.comments=new ChannelComments(this);
     this.inbox=new Inbox(this,this.config.inbox,dependencies.inbox);this.cache=new ReadCache(this,this.inbox.db);this.native=new NativeIngress(this);
   }
   authenticate(token){
@@ -149,6 +163,7 @@ export class Hub {
   }
   async call(scopeId,method,input={}){
     if(!this.config.scopes[scopeId])throw new HubError('unauthorized');
+    if(this.channelBots.has(scopeId)&&!botMethods.has(method))throw new HubError('not_authorized');
     if(method.startsWith('subscription_')||method.startsWith('inbox_'))return this.inbox.call(scopeId,method,input);
     if(['group_ensure','group_result'].includes(method))return this.groups.call(scopeId,method,input);
     if(['media_stage','send_media','media_delivery'].includes(method)){if(!this.outbound)throw new HubError('media_not_configured');return this.outbound[method==='media_stage'?'stage':method==='send_media'?'send':'delivery'](scopeId,input);}
@@ -180,7 +195,7 @@ export class Hub {
     if(method==='schema')return {...runtimeInfo(),videoAttachmentSchema:z.toJSONSchema(attachment.shape.video),inboxProvenanceSchema:z.toJSONSchema(originEnvelope),mentionEvidenceSchema:z.toJSONSchema(mentionEvidence),...this.schemaInfo?.get(scopeId)};
     if(method==='connections')return {version:1,inbox:{read:this.inbox.visible(scopeId),workerEnabled:this.inbox.config.enabled,pushConfigured:this.inbox.config.push.enabled,pushAuthorized:!!this.config.scopes[scopeId].inbox?.push,asrProvider:this.media?.asrProvider??null,upstreamCallTranscripts:'mts_mcp'},server:{...runtimeInfo(),schemaHash:this.schemaInfo?.get(scopeId)?.schemaHash},items:Object.entries(this.config.scopes[scopeId].connections).filter(([,g])=>g.read).map(([connectionId,g])=>{
       const c=this.config.connections[connectionId],p=this.instances.get(connectionId);
-      return {id:connectionId,plugin:c.plugin,label:c.label,sourceCapabilities:{videoReview:{contractVersion:1,enabled:this.config.videoReview.enabled,thumbnail:!!p.videoThumbnail},cachedRead:true,mentionEvidence:c.plugin==='telegram'?{version:1,nativeEntities:true,coordinateSystem:'utf16',legacyCacheMayBeIncomplete:true}:null,topics:!!p.topics,topicHistory:c.plugin==='telegram'?'existing_bridge_scoped_refresh_and_cache':'unsupported',nativeConfigured:this.native.config.enabled&&this.native.config.bindings.some(b=>b.connectionId===connectionId),ingestion:this.native.describe(scopeId,connectionId),email:c.plugin==='email'?'read_only_rfc822_export':c.plugin==='files'?'imported_snapshot':'not_email'},...((g.send||g.createChannels?.length)&&this.outbound?{uploadRoot:this.outbound.uploadRoot(scopeId)}:{}),capabilities:{...p.capabilities,channelManagement:this.channels.eligible(scopeId,connectionId,'channel_profile'),messageMarkers:!!p.markMessage&&g.send,...(this.deletion.eligible(scopeId,connectionId)?{messageDeletion:true}:{}),markerStatuses:p.markMessage?['viewed','in_progress','completed','question']:[],groupProvisioning:this.groups.configured(connectionId)&&this.groups.visible(scopeId,connectionId,true),send:p.capabilities.send&&g.send,sendAttachments:p.capabilities.sendAttachments&&g.send&&!!this.outbound}};
+      return {id:connectionId,plugin:c.plugin,label:c.label,sourceCapabilities:{videoReview:{contractVersion:1,enabled:this.config.videoReview.enabled,thumbnail:!!p.videoThumbnail},cachedRead:true,mentionEvidence:c.plugin==='telegram'?{version:1,nativeEntities:true,coordinateSystem:'utf16',legacyCacheMayBeIncomplete:true}:null,topics:!!p.topics,topicHistory:c.plugin==='telegram'?'existing_bridge_scoped_refresh_and_cache':'unsupported',nativeConfigured:this.native.config.enabled&&this.native.config.bindings.some(b=>b.connectionId===connectionId),ingestion:this.native.describe(scopeId,connectionId),email:c.plugin==='email'?'read_only_rfc822_export':c.plugin==='files'?'imported_snapshot':'not_email'},...((g.send||g.createChannels?.length||g.channelBotLimit)&&this.outbound?{uploadRoot:this.outbound.uploadRoot(scopeId)}:{}),capabilities:{...p.capabilities,channelManagement:this.channels.eligible(scopeId,connectionId,'channel_profile'),messageMarkers:!!p.markMessage&&g.send,...(this.deletion.eligible(scopeId,connectionId)?{messageDeletion:true}:{}),markerStatuses:p.markMessage?['viewed','in_progress','completed','question']:[],groupProvisioning:this.groups.configured(connectionId)&&this.groups.visible(scopeId,connectionId,true),send:p.capabilities.send&&g.send,sendAttachments:p.capabilities.sendAttachments&&g.send&&!!this.outbound}};
     })};
     if(method==='events'){
       const v=z.object({after:z.number().int().nonnegative().default(0),limit:z.number().int().min(1).max(500).default(100)}).strict().parse(input);
@@ -261,6 +276,7 @@ export class Hub {
       return {found:true,markdown};
     }
     if(method==='message_mark')return this.markers.mark(scopeId,input);
+    if(Object.hasOwn(commentsInputs,method))return this.comments.call(scopeId,method,input);
     if(['channel_ensure','channel_result'].includes(method))return this.provision.call(scopeId,method,input);
     if(Object.hasOwn(channelInputs,method))return this.channels.call(scopeId,method,input);
     if(method==='message_delete')return this.deletion.delete(scopeId,input);

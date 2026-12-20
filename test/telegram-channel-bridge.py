@@ -116,6 +116,11 @@ class SetupProvider:
         elif isinstance(request, functions.channels.TogglePreHistoryHiddenRequest):
             self.full[request.channel.id].hidden_prehistory = request.enabled
         elif isinstance(request, functions.channels.SetDiscussionGroupRequest):
+            if isinstance(request.group, types.InputChannelEmpty):
+                previous = self.full[request.broadcast.id].linked_chat_id
+                self.full[previous].linked_chat_id = None
+                self.full[request.broadcast.id].linked_chat_id = None
+                return True
             assert not self.full[request.group.id].hidden_prehistory
             self.full[request.broadcast.id].linked_chat_id = request.group.id
             self.full[request.group.id].linked_chat_id = request.broadcast.id
@@ -148,6 +153,59 @@ class ProvisionTests(unittest.IsolatedAsyncioTestCase):
         op["owner"] = "10"
         self.assertEqual((await engine["provision"](client, "broadcast", op, ""))["status"], "blocked")
         self.assertEqual(client.writes, writes)
+
+
+    async def test_empty_channel_wire_format(self):
+        # Exercise the actual Telethon resolution + serialization path. An
+        # empty input is a TL sentinel, never a peer to search for.
+        from telethon import utils
+
+        async def resolve(peer):
+            return utils.get_input_peer(peer)
+
+        client = NS(get_input_entity=resolve)
+        channel = types.InputPeerChannel(1234567890, 77)
+        check = engine["CheckAvailableUsername"]("example")
+        unlink = engine["UnlinkDiscussion"](channel)
+        await check.resolve(client, utils)
+        await unlink.resolve(client, utils)
+        self.assertEqual(bytes(check), bytes(functions.channels.CheckUsernameRequest(types.InputChannelEmpty(), "example")))
+        self.assertEqual(bytes(unlink), bytes(functions.channels.SetDiscussionGroupRequest(
+            types.InputChannel(1234567890, 77), types.InputChannelEmpty())))
+
+    async def test_optional_discussion(self):
+        # A standalone broadcast must publish without creating a megagroup.
+        # Toggling reuses the saved ID and never calls any delete method.
+        import hashlib
+        client = SetupProvider()
+        op = dict(owner="9", title="News", discussionTitle="Discussion", description="About",
+                  username="example", descriptionHash=hashlib.sha256(b"About").hexdigest(),
+                  sha256=hashlib.sha256(b"\x89PNG\r\n\x1a\n").hexdigest(),
+                  commentsEnabled=False, discussionId=None)
+
+        async def step(action):
+            return await engine["provision"](client, action, op, "iVBORw0KGgo=")
+
+        op["conversationId"] = (await step("broadcast"))["id"]
+        op["photoId"] = (await step("photo"))["photoId"]
+        await step("link")
+        await step("publish")
+        self.assertEqual((await step("verify"))["status"], "verified")
+        self.assertEqual(len(client.peers), 1)
+        self.assertFalse((await step("comments_read"))["commentsEnabled"])
+        op["discussionId"] = (await step("comments_create"))["id"]
+        for action, expected in [("comments_link", True), ("comments_unlink", False), ("comments_link", True)]:
+            self.assertEqual((await step(action))["status"], "ok")
+            proof = await step("comments_read")
+            self.assertEqual(proof["discussionId"], op["discussionId"])
+            self.assertEqual(proof["commentsEnabled"], expected)
+        self.assertEqual(len(client.peers), 2)
+        writes = list(client.writes)
+        client.full[1234567890].linked_chat_id = 1234567899
+        self.assertEqual((await step("comments_unlink"))["status"], "blocked")
+        op["username"] = "impostor"
+        self.assertEqual((await step("comments_create"))["status"], "blocked")
+        self.assertEqual(writes, client.writes)
 
 
 if __name__ == "__main__":
