@@ -9,7 +9,11 @@ import {ContactBook,contactSchema,normalize,endpointKey} from './contact-book.mj
 import {StyleModel} from './llm.mjs';
 import {hash} from './store.mjs';
 
-export const assistantConfig=z.object({root:z.string(),enabled:z.boolean().default(false),baseUrl:z.string().url().refine(v=>v.startsWith('https://')),keyFile:z.string(),model:z.string().default('gpt-6-luna'),effort:z.enum(['low','medium','high']).default('medium'),timeoutMs:z.number().int().min(1000).max(120000).default(45000)}).strict();
+// Existing installations use the base settings for both tasks until the
+// operator selects a separate model and reasoning budget for rewrites.
+const effort=z.enum(['low','medium','high']);
+const rewriteModel=z.object({model:z.string().trim().min(1),effort,keyFile:z.string().min(1).optional(),historyLimit:z.number().int().min(1).max(100).optional()}).strict();
+export const assistantConfig=z.object({root:z.string(),enabled:z.boolean().default(false),baseUrl:z.string().url().refine(v=>v.startsWith('https://')),keyFile:z.string(),model:z.string().default('gpt-6-luna'),effort:effort.default('medium'),rewrite:rewriteModel.optional(),connectionStyles:z.record(id,z.string().max(4000)).optional(),timeoutMs:z.number().int().min(1000).max(120000).default(45000)}).strict();
 export const composeInput=z.object({recipient:z.string().min(1).max(500),connectionId:id.optional(),conversationId:ref.optional(),requestId:id,retryPreparation:z.boolean().optional(),format:z.enum(['auto','plain','rich_markdown','rich_html']).optional(),text:z.string().min(1).max(30000),replyTo:ref.nullable().default(null)}).strict();
 export const mergeInput=z.object({targetId:id,sourceId:id,targetRevision:z.number().int().positive(),sourceRevision:z.number().int().positive()}).strict();
 const searchInput=z.object({query:z.string().max(200).default(''),connectionId:id.optional(),conversationId:ref.optional(),discover:z.boolean().default(false)}).strict();
@@ -20,7 +24,14 @@ const prompt=name=>prompts[name];
 // The wire contract constrains syntax, never grants semantic/send authority.
 // All returned fields still pass Zod, transport format and factual-literal guards.
 const rewriteSchema={type:'object',properties:{text:{type:'string'},format:{type:'string',enum:['plain','rich_markdown','rich_html']},warnings:{type:'array',items:{type:'string'}}},required:['text','format','warnings'],additionalProperties:false};
-const rewriteOptions={jsonSchema:rewriteSchema};
+const rewriteOptions={jsonSchema:rewriteSchema,purpose:'rewrite'};
+// Limit only the rewrite context. Keep the separately resolved quote even
+// when it predates the window. Providers may return either chronological order.
+function rewriteHistory(history,limit){
+ if(!limit||history.items.length<=limit)return history;
+ const newest=new Set([...history.items].sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)).slice(0,limit));
+ return {...history,items:history.items.filter(m=>newest.has(m)),complete:false,truncated:true};
+}
 const personKey=c=>'person:'+c.id;
 const chatKey=e=>'conversation:'+endpointKey(e);
 
@@ -200,7 +211,11 @@ export class ContactAgent {
    const sources=[...(profile?.sources??[]),...(override?.sources??[]),{connectionId:endpoint.connectionId,conversationId:endpoint.conversationId}];
    const defaultFormat=caps.formats?.includes('rich_markdown')?'rich_markdown':'plain';
    const formatting={requested:requestedFormat,default:defaultFormat,allowed:requestedFormat==='auto'?(caps.formats??['plain']):[requestedFormat]};
-   const rewriteData={source:v.text,formatting,personality:this.book.personality(),profile:profile?.markdown??'',conversationOverride:override?.markdown??'',recentHistory:history,recipient:contact.name,channel:this.hub.config.connections[endpoint.connectionId].plugin,protectedLiterals:protectedLiterals(v.text)};
+   // Do not leak other accounts' defaults into the prompt or the shared
+   // person profile. Only the resolved route selects the audience context.
+   const styles=this.config.connectionStyles;
+   const connectionStyle=styles&&Object.hasOwn(styles,endpoint.connectionId)?styles[endpoint.connectionId]:'';
+   const rewriteData={source:v.text,connectionStyle,formatting,personality:this.book.personality(),profile:profile?.markdown??'',conversationOverride:override?.markdown??'',recentHistory:rewriteHistory(history,this.config.rewrite?.historyLimit),recipient:contact.name,channel:this.hub.config.connections[endpoint.connectionId].plugin,protectedLiterals:protectedLiterals(v.text)};
    const instructions=await prompt('rewrite');
    const parseRewrite=raw=>{
     stage='rewrite_parse';

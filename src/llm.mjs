@@ -6,14 +6,18 @@ export class StyleModel {
  constructor(config,fetcher=fetch){this.config=config;this.fetcher=fetcher;}
  async generate(instructions,data,options={}){
   const c=this.config;
+  // All rewrite attempts (including literal and JSON repairs) use the same
+  // operator-selected settings. Input data cannot select a model or endpoint.
+  const selection=options.purpose==='rewrite'&&c.rewrite?c.rewrite:c;
+  const keyFile=selection.keyFile??c.keyFile;
   if(!c.enabled)throw new HubError('assistant_disabled');
-  if((await stat(c.keyFile)).mode&0o077)throw new HubError('llm_key_permissions');
-  const token=(await readFile(c.keyFile,'utf8')).trim();
+  if((await stat(keyFile)).mode&0o077)throw new HubError('llm_key_permissions');
+  const token=(await readFile(keyFile,'utf8')).trim();
   try{
    const response=await this.fetcher(c.baseUrl.replace(/\/$/,'')+'/responses',{
     method:'POST',redirect:'error',signal:AbortSignal.timeout(c.timeoutMs),
     headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
-    body:JSON.stringify({model:c.model,reasoning:{effort:c.effort},store:false,stream:false,
+    body:JSON.stringify({model:selection.model,reasoning:{effort:selection.effort},store:false,stream:false,
      // Only callers with a machine-readable contract request constrained output.
      // Profile generation remains free-form; unsupported gateways fail closed.
      ...(options.jsonSchema?{text:{format:{type:"json_schema",name:"message_rewrite",strict:true,schema:options.jsonSchema}}}:{}),

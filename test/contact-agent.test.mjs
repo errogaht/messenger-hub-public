@@ -539,3 +539,36 @@ test('rich Markdown normalizes report prose around links and fenced code',async 
  assert.equal(result.status,'prepared');
  assert.equal(result.text,'## "Отчёт"\nСм. ["детали"]('+url+')'+suffix);
 });
+
+test('audience rules stay on their route and JSON repair keeps the rewrite purpose',async t=>{
+ // A shared contact profile must not absorb a portal rule or see another account's tone.
+ const calls=[];
+ const f=fixture(t,{model:async(_,data,options)=>{
+  calls.push({data,options});
+  if(!options)return 'peer';
+  if(!data.jsonRepair)return 'invalid';
+  return JSON.stringify({text:data.source,warnings:[]});
+ }});
+ f.hub.contactAgent.config.connectionStyles={a:'formal',b:'other account'};
+ const o=await f.hub.call('owner','contact_prepare',input);
+ assert.equal(o.status,'prepared');assert.equal(calls.length,3);
+ assert.equal(calls[0].data.connectionStyle,undefined);
+ for(const {data,options} of calls.slice(1)){
+  assert.equal(options.purpose,'rewrite');assert.equal(data.profile,'peer');
+  assert.equal(data.connectionStyle,'formal');assert.ok(!JSON.stringify(data).includes('other account'));
+ }
+ assert.equal(f.stats().sends,0);
+});
+
+test('rewrite keeps newest context and older quoted message without shrinking profile evidence',async t=>{
+ // Oldest-first input must not cause the cost limit to select stale turns.
+ const rows=[1,2,3].map(n=>({id:String(n),conversationId:'101',direction:'inbound',senderId:'sasha',at:'2026-09-01T00:00:0'+n+'Z',text:'turn '+n,attachments:[]}));
+ let profile,context;
+ const f=fixture(t,{history:async()=>({items:rows,complete:true,next:null}),message:async()=>rows[0],
+  model:async(_,data)=>{if(data.histories){profile=data.histories[0];return 'profile';}
+   context=data.recentHistory;return JSON.stringify({text:data.source,warnings:[]});}});
+ f.hub.contactAgent.config.rewrite={model:'editor',effort:'low',historyLimit:2};
+ await f.hub.call('owner','contact_prepare',{...input,replyTo:'1'});
+ assert.equal(profile.items.length,3);assert.equal(context.replyTarget.id,'1');
+ assert.deepEqual(context.items.map(m=>m.id),['2','3']);assert.equal(context.complete,false);assert.equal(context.truncated,true);
+});
