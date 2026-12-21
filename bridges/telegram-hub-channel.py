@@ -41,7 +41,49 @@ async def snapshot(client, chat_id, username, message_id):
                          topPinnedId=str(full.pinned_msg_id) if full.pinned_msg_id else None)
 
 
-async def manage(client, action, chat_id, expected_owner_id, expected_username, message_id, description, image):
+async def replace_photo(client, peer, chat_id, mid, caption, image):
+    """Edit only media. No send fallback, no caption or formatting rewrite."""
+    def state(post):
+        if (not isinstance(post, types.Message) or not post.post or post.id != mid
+                or utils.get_peer_id(post.peer_id) != chat_id
+                or not isinstance(post.media, types.MessageMediaPhoto)
+                or not isinstance(post.media.photo, types.Photo)):
+            raise ValueError("photo_required")
+        if (post.message or "") != caption:
+            raise ValueError("caption_mismatch")
+        return (post.media.photo.id, [bytes(e) for e in post.entities or []],
+                bool(post.media.spoiler), post.grouped_id, bool(post.invert_media))
+
+    try:
+        before = state(await client.get_messages(peer, ids=mid))
+        data = base64.b64decode(image, validate=True)
+        if len(data) > 5 * 1024 * 1024 or not data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
+            return blocked("image_invalid")
+        uploaded = await client.upload_file(data, file_name="post.png" if data.startswith(b"\x89") else "post.jpg")
+        # Telegram has no atomic caption precondition. Check again after upload.
+        if state(await client.get_messages(peer, ids=mid)) != before:
+            return blocked("post_changed")
+        media = types.InputMediaUploadedPhoto(file=uploaded, spoiler=before[2])
+        edit = functions.messages.EditMessageRequest(peer=peer, id=mid, media=media, invert_media=before[4])
+    except ValueError as exc:
+        return blocked(str(exc) if str(exc) in ("caption_mismatch", "photo_required") else "input_invalid")
+    except Exception:
+        return {"status": "failed", "reason": "preflight_failed"}
+
+    try:
+        response = await client(edit)
+        after = state(await client.get_messages(peer, ids=mid))
+        # Bind the fresh read to our edit update, not another admin's photo.
+        for update in getattr(response, "updates", []):
+            if (isinstance(update, types.UpdateEditChannelMessage) and update.message.id == mid
+                    and after[0] != before[0] and after[1:] == before[1:] and state(update.message) == after):
+                return {"status": "updated", "conversationId": str(chat_id), "messageId": str(mid)}
+    except Exception:
+        pass  # Lost response or conflicting readback must never trigger another edit.
+    return {"status": "unknown"}
+
+
+async def manage(client, action, chat_id, expected_owner_id, expected_username, message_id, description, image, expected_caption=None):
     """One conditional write, then independent readback. Never retry a lost RPC."""
     try:
         me = await client.get_me()
@@ -54,6 +96,12 @@ async def manage(client, action, chat_id, expected_owner_id, expected_username, 
         return blocked(str(exc) if str(exc) in ("channel_mismatch", "post_mismatch") else "channel_unavailable")
     except Exception:
         return blocked("preflight_failed")
+    if action == "channel_post_photo_set":
+        if not message_id or not isinstance(expected_caption, str):
+            return blocked("post_invalid")
+        if not before["canPin"]:  # creator or broadcast edit_messages
+            return blocked("edit_denied")
+        return await replace_photo(client, peer, chat_id, message_id, expected_caption, image)
     if action == "channel_profile":
         return {"status": "verified", "profile": before}
     if action == "channel_pin":
@@ -262,12 +310,12 @@ from telegram_mcp.tools.hub_delete import authorized_key
 @with_account(readonly=False)
 async def hub_channel_manage(action: str, chat_id: int, expected_owner_id: int, expected_username: str,
                              message_id: int, description: str, image: str, capability_key: str,
-                             account: str = None) -> str:
+                             account: str = None, expected_caption: str = None) -> str:
     """Authenticated internal bridge. No arbitrary file paths or session selection from Hub clients."""
     if not authorized_key(capability_key):
         return json.dumps(blocked("not_authorized"))
     return json.dumps(await manage(get_client(account), action, chat_id, expected_owner_id,
-                                   expected_username, message_id, description, image))
+                                   expected_username, message_id, description, image, expected_caption))
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Hub Broadcast Provisioning", openWorldHint=True))

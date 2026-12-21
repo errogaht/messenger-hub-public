@@ -200,6 +200,8 @@ unknown без слепого повтора; WhatsApp подтверждает 
 | `channel_profile` | Telegram broadcast, профиль, свои права, текущий закреп и статус конкретного поста |
 | `channel_set_description` | Изменить описание канала, до 255 символов |
 | `channel_set_avatar` | Установить фото из uploadRoot, PNG/JPEG до 5 МиБ |
+| `channel_post_photo_set` | Заменить фото существующего поста Telegram с проверкой подписи |
+| `channel_post_photo_result` | Прочитать результат замены по requestId без записи |
 | `channel_pin` | Закрепить пост по ID с silent=true, сохранив другие закрепы |
 | `message_delete_result` | Сверить результат удаления по исходному requestId |
 | `identity` | Verified account self ID/username через существующий bridge; native mention фильтр |
@@ -680,6 +682,22 @@ Bridge проверяет аккаунт, тип канала, права change
 Повтор возвращает сохранённые метаданные. При blocked проверьте причину отказа,
 при unknown сверьте профиль и пост без повторной записи. Смена фото проверяется
 по ID из ответа Telegram. Публичный API не поддерживает снятие закрепов.
+
+### Замена фотографии поста Telegram
+
+Для управляемого канала вызовите `messenger_channel_post_photo_set` с connectionId,
+conversationId, messageId, localPath, requestId и expectedCaption. ID передаются
+строками. Нужен PNG/JPEG до 5 МиБ внутри uploadRoot и точный текст подписи
+без синтаксиса разметки (пустая строка для фото без подписи). Подходит только
+пост с фотографией. Нужны права создателя или edit_messages.
+Мост проверяет подпись до и после загрузки файла. Между проверкой и правкой
+возможна конкурентная правка администратора. Мост отправляет только замену
+медиа и сверяет исходный ID, подпись, форматирование и новое фото с ответом
+Telegram и независимым чтением. Успех возвращает `{status:"updated",requestId,messageId}`.
+При blocked или failed проверьте причину. После обрыва вызовите
+`messenger_channel_post_photo_result` с connectionId, conversationId и тем же
+requestId. Это чтение журнала. При unknown проверьте пост вручную, результат
+может остаться неизвестным. Не повторяйте правку с новым ID и не публикуйте заново.
 
 ### Создание публичного канала Telegram
 

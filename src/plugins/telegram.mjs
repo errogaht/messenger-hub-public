@@ -160,6 +160,8 @@ export default {id:'telegram',contractVersion:1,create(settings){
    if(!/^[a-f0-9]{64}$/.test(capability_key))throw new HubError('channel_bridge_key_invalid');
    return upstream.call('hub_channel_manage',{...account,capability_key,action:method,chat_id:Number(v.conversationId),
     expected_owner_id:Number(settings.selfId),expected_username:v.expectedUsername??'',message_id:Number(v.messageId??0),
+    // Separate caption precondition from editable profile text.
+    ...(method==='channel_post_photo_set'?{expected_caption:v.expectedCaption}:{}),
     description:v.description??'',image:image?.toString('base64')??''});
   },
   async deleteMessages(v,apply){

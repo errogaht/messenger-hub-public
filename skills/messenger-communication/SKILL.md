@@ -164,6 +164,17 @@ stop that action. On unknown or a lost response check the profile and post
 again, never issue a fresh write to resolve uncertainty. Verify photoId,
 description or pinned on the exact post before reporting success.
 
+## Replace a Telegram broadcast post photo
+
+For an authorized edit use messenger_channel_post_photo_set with connectionId,
+conversationId, messageId, localPath (scope uploadRoot PNG/JPEG up to 5 MiB),
+stable requestId and expectedCaption (exact plain caption including whitespace,
+empty string if absent). Requires an existing photo and creator or edit_messages
+rights. Only updated with matching messageId confirms success. On blocked or
+failed inspect the reason. On uncertainty use messenger_channel_post_photo_result
+with connectionId, conversationId and the same requestId. If still unknown,
+inspect the post. Never repost or retry with a new ID.
+
 ## New public Telegram broadcast with comments
 
 Only after explicit owner authorization use messenger_channel_ensure with

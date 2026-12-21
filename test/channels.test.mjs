@@ -265,3 +265,35 @@ test('owner can provision an unlisted name, manage its exact broadcast and publi
  config.scopes.other.connections[connectionId].ownerChannelCreation=true;
  assert.throws(()=>new Hub(config,{telegram:plugin},new Store(':memory:')),/owner_channel_scope_invalid/);
 });
+
+test('post photo receipts bind the peer and caption, including lost responses',async t=>{
+ // Race two callers against the same staged image. Only one edit may leave Hub.
+ const root=mkdtempSync(path.join(tmpdir(),'post-photo-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ let calls=0;
+ const hub=fixture(t,async(method,v,data)=>{
+  calls++;
+  assert.equal(method,'channel_post_photo_set');
+  assert.equal(v.expectedCaption,'caption');
+  assert.equal(data[0],137);
+  if(v.requestId==='lost')throw Error('timeout');
+  return {status:'updated',conversationId:v.conversationId,messageId:v.messageId};
+ },{root,keyFile:'/unused',palatine:{keyFile:'/unused'}});
+ const dir=hub.outbound.uploadRoot('owner');
+ mkdirSync(dir,{recursive:true});
+ const query={connectionId:'tg',conversationId:route.conversationId,requestId:'edit'};
+ const input={...query,messageId:'6',expectedCaption:'caption',localPath:path.join(dir,'post.png')};
+ writeFileSync(input.localPath,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
+ const set=v=>hub.call('owner','channel_post_photo_set',v);
+ const result=v=>hub.call('owner','channel_post_photo_result',v);
+ assert.equal((await result(query)).status,'failed');
+ assert.equal((await hub.call('other','channel_post_photo_set',input)).status,'blocked');
+ assert.equal((await set({...input,localPath:import.meta.filename})).status,'blocked');
+ await Promise.all([set(input),set(input)]);
+ assert.deepEqual(await result(query),{status:'updated',requestId:'edit',messageId:'6'});
+ assert.equal((await set({...input,expectedCaption:''})).reason,'idempotency_conflict');
+ assert.equal((await result({...query,conversationId:'-1001111111111'})).status,'blocked');
+ for(let i=0;i<2;i++)assert.equal((await set({...input,requestId:'lost'})).status,'unknown');
+ assert.equal((await result({...query,requestId:'lost'})).status,'unknown');
+ assert.equal(calls,2);
+});

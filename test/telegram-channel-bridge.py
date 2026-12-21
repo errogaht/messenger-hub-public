@@ -44,6 +44,52 @@ class Provider:
 
 
 class Tests(unittest.IsolatedAsyncioTestCase):
+    async def test_photo(self):
+        # A concurrent caption change must cancel the edit before submission.
+        class Photos(Provider):
+            race = False
+            lost = False
+
+            async def upload_file(self, data, file_name):
+                if self.race:
+                    self.post.message = "changed"
+                return types.InputFile(1, 1, file_name, "")
+
+            async def __call__(self, request):
+                if not isinstance(request, functions.messages.EditMessageRequest):
+                    return await super().__call__(request)
+                self.writes.append(request)
+                if self.lost:
+                    raise TimeoutError()
+                self.post.media.photo.id += 1
+                return NS(updates=[types.UpdateEditChannelMessage(self.post, 1, 1)])
+
+        client = Photos()
+        async def edit():
+            return await engine["manage"](client, "channel_post_photo_set", -1001234567890,
+                                          1, "", 6, "", "iVBORw0KGgo=", "caption")
+        self.assertEqual((await edit())["reason"], "photo_required")
+        client.post.media = types.MessageMediaPhoto(photo=types.Photo(1, 2, b"", None, [], 1))
+        self.assertEqual((await edit())["reason"], "caption_mismatch")
+        client.post.message = "caption"
+        client.post.entities = [types.MessageEntityBold(0, 7)]
+        client.peer.creator = False
+        self.assertEqual((await edit())["reason"], "edit_denied")
+        client.peer.creator = True
+        client.race = True
+        self.assertEqual((await edit())["reason"], "caption_mismatch")
+        self.assertFalse(client.writes)
+        client.race = False
+        client.post.message = "caption"
+        self.assertEqual((await edit())["status"], "updated")
+        request, = client.writes
+        self.assertEqual(request.id, 6)
+        self.assertIsNone(request.message)
+        self.assertIsNone(request.entities)
+        client.lost = True
+        self.assertEqual((await edit())["status"], "unknown")
+        self.assertEqual(len(client.writes), 2)
+
     async def test_pin(self):
         # The second request sees the pin. No unpin or notification RPC is allowed.
         client = Provider()
