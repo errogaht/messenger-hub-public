@@ -120,6 +120,9 @@ export default {id:'telegram',contractVersion:1,create(settings){
   return {items,next:items.length===limit?String(number+1):null,complete:items.length<limit,order:'numeric'};
  };
  const reconcileMedia=async(v,evidence)=>{if(v.topicId)v={...v,replyTo:v.replyTo??v.topicId};
+  // Plain context proves text only. Never upgrade an unverified formatted
+  // send to sent during a later media_delivery reconciliation.
+  if(v.captionEntities&&!evidence.boldVerified)return {status:'unknown',messageId:null};
   if(!evidence.candidateId)return {status:'unknown',messageId:null};
   const raw=await upstream.call('get_message_context',{...args(v.conversationId),message_id:Number(evidence.candidateId),context_size:0});
   const row=(Array.isArray(raw)?raw:raw?.results)?.find(m=>String(m.id)===String(evidence.candidateId)&&m.is_target);
@@ -188,11 +191,12 @@ export default {id:'telegram',contractVersion:1,create(settings){
    // proven no-create quote rejection, preserving filename/bytes/chat/topic.
    let result;
    for(let attempt=0;attempt<2;attempt++){
-    try{result=await upstream.call('send_media_with_receipt',{...args(v.conversationId),file_path:filename,media_type:v.type,caption:v.caption,reply_to:v.replyTo?Number(v.replyTo):null});break;}
+    try{result=await upstream.call('send_media_with_receipt',{...args(v.conversationId),file_path:filename,media_type:v.type,caption:v.caption,...(v.captionEntities?{caption_entities:v.captionEntities}:{}),reply_to:v.replyTo?Number(v.replyTo):null});break;}
     catch(e){if(attempt===0&&v.replyTo&&!v.topicId&&e.code==='reply_target_invalid'&&e.details?.messageCreated===false){const requestedReplyTo=v.replyTo;v={...v,replyTo:null};checkpoint({effectiveReplyTo:null,replyFallback:{status:'omitted',requestedReplyTo,effectiveReplyTo:null,reason:'reply_target_rejected'}});continue;}throw e;}
    }
    if(result?.sent!==true||!Number.isSafeInteger(result.message_id))return {status:'unknown',messageId:null};
-   checkpoint({candidateId:String(result.message_id)});return reconcileMedia(v,{candidateId:String(result.message_id)});
+   const evidence={candidateId:String(result.message_id),...(v.captionEntities?{boldVerified:result.bold_verified===true}:{})};
+   checkpoint(evidence);return reconcileMedia(v,evidence);
   }finally{await rm(root,{recursive:true,force:true}).catch(()=>{});}
  },
  async health(){try{await upstream.client?.();const r=await upstream.call('get_me',account);

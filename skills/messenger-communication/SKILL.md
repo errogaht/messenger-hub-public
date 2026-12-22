@@ -107,6 +107,11 @@ Use `message_get` for full content. `files_download` checks up to 20 UUIDs with 
 per-file results; `file_download` returns the full transcript beside the file.
 404 means not found, 410 means gone; do not invent the retention/deletion reason.
 
+Only for Telegram image, send literal caption text with optional
+`captionEntities:[{"type":"bold","offset":0,"length":5}]`. Use 1-100 disjoint
+UTF-16 ranges, never split surrogate pairs. Keep the same entities on retry.
+Check unknown via media_delivery, never repost. Photo replacement preserves bold.
+
 For an authorized local photo/document/voice send, use `send_media` with a stable
 requestId, type, optional caption and replyTo. Copy the intended file into the
 scope-specific uploadRoot advertised by connections, or use a fileId for that route.

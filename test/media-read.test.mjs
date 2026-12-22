@@ -415,3 +415,29 @@ test('history inspection can opt out of new ASR while keeping attachment registr
  const f=await fixture(t);const p=await f.hub.call('a','history',{connectionId:'a',conversationId:'one',transcribeAudio:false,readMode:'refresh'});
  assert.ok(p.items[0].attachments[0].fileId);assert.equal(f.stats().calls,0);assert.equal(f.stats().downloads,0);assert.equal(p.items[0].attachments[0].transcription.status,'not_started');
 });
+
+test('Telegram image bold uses UTF-16 and freezes formatting in the media request',async t=>{
+ // Emoji consumes two units. No unsupported provider or invalid run reaches send.
+ const f=await fixture(t),seen=[];
+ f.hub.config.scopes.a.connections.a.send=true;
+ const instance=f.hub.instances.get('a');
+ instance.capabilities.sendAttachments=true;
+ instance.sendMedia=async v=>{seen.push(v);return {status:'sent',messageId:'8'};};
+ const root=f.hub.outbound.uploadRoot('a');
+ await mkdir(root,{recursive:true});
+ const localPath=path.join(root,'photo.png');
+ await writeFile(localPath,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
+ const span=(offset,length)=>({type:'bold',offset,length});
+ const input={connectionId:'a',conversationId:'one',requestId:'bold1',localPath,type:'image',caption:'😀 *A*',captionEntities:[span(0,2)]};
+ const send=overrides=>f.hub.call('a','send_media',{...input,...overrides});
+ await assert.rejects(send(),/caption_entities_unsupported/);
+ f.hub.config.connections.a.plugin='telegram';
+ for(const captionEntities of [[span(1,2)],[span(0,1)],[span(3,4)],[span(0,3),span(2,1)],[{...span(0,2),type:'italic'}]])await assert.rejects(send({captionEntities}));
+ await assert.rejects(send({type:'document'}));
+ assert.equal((await send()).status,'sent');
+ await send();
+ await assert.rejects(send({captionEntities:[span(3,3)]}),/idempotency_conflict/);
+ assert.equal(seen.length,1);
+ assert.equal(seen[0].caption,input.caption);
+ assert.deepEqual(seen[0].captionEntities,input.captionEntities);
+});

@@ -86,6 +86,8 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.id, 6)
         self.assertIsNone(request.message)
         self.assertIsNone(request.entities)
+        # Replacing media must leave the existing native bold caption intact.
+        self.assertEqual(client.post.entities, [types.MessageEntityBold(0, 7)])
         client.lost = True
         self.assertEqual((await edit())["status"], "unknown")
         self.assertEqual(len(client.writes), 2)

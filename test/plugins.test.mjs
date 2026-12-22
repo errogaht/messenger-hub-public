@@ -187,3 +187,30 @@ test('Telegram original download uses its own finite long read budget',async()=>
  const p=telegram.create({mediaRoot:'/unused',upstreamClient:{call:async(name,args,options)=>{assert.equal(name,'download_media');assert.equal(args.message_id,9);assert.equal(options.timeoutMs,600000);throw new Error('fixture stop before filesystem');}}});
  await assert.rejects(p.attachmentFile({conversationId:'22',messageId:'9',attachmentId:'message:9',maxBytes:100}),/fixture stop/);
 });
+
+test('Telegram photo requires native bold evidence even during reconciliation',async t=>{
+ // Text alone cannot prove formatting. A missing native receipt stays unknown.
+ const {mkdtemp,writeFile,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const root=await mkdtemp(path.join(tmpdir(),'caption-'));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const v={conversationId:'22',path:path.join(root,'photo.png'),filename:'photo.png',type:'image',
+  caption:'😀 *A*',captionEntities:[{type:'bold',offset:0,length:2}]};
+ await writeFile(v.path,'fake');
+ let confirmed=false;
+ const p=telegram.create({selfId:'4',mediaRoot:root,upstreamClient:{call:async(name,args)=>{
+  if(name==='send_media_with_receipt'){
+   assert.deepEqual(args.caption_entities,v.captionEntities);
+   assert.equal(args.caption,v.caption);
+   return {sent:true,message_id:9,bold_verified:confirmed};
+  }
+  if(name==='get_message_context')return {results:[{id:9,is_target:true,sender_id:4,text:v.caption}]};
+  if(name==='get_media_info')return 'MessageMediaPhoto(photo=Photo(id=99))';
+  assert.fail(name);
+ }}});
+ let evidence;
+ assert.equal((await p.sendMedia(v,{checkpoint:e=>{evidence=e;}})).status,'unknown');
+ assert.equal((await p.reconcileMedia(v,evidence)).status,'unknown');
+ confirmed=true;
+ assert.equal((await p.sendMedia(v)).status,'sent');
+});

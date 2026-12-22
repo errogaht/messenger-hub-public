@@ -2,7 +2,7 @@ diff --git a/telegram_mcp/tools/media.py b/telegram_mcp/tools/media.py
 index 93b54c6..b867beb 100644
 --- a/telegram_mcp/tools/media.py
 +++ b/telegram_mcp/tools/media.py
-@@ -430,3 +430,39 @@ __all__ = [
+@@ -430,3 +430,71 @@ __all__ = [
      "get_gif_search",
      "send_gif",
  ]
@@ -14,6 +14,7 @@ index 93b54c6..b867beb 100644
 +async def send_media_with_receipt(
 +    chat_id: Union[int, str], file_path: str, media_type: str,
 +    caption: str = "", reply_to: Optional[int] = None,
++    caption_entities: Optional[list[dict]] = None,
 +    ctx: Optional[Context] = None, account: str = None,
 +) -> str:
 +    """Send one typed local file and return its correlated Telegram message ID.
@@ -26,6 +27,30 @@ index 93b54c6..b867beb 100644
 +        return "Error: unsupported media_type"
 +    if len(caption) > 1024 or (reply_to is not None and reply_to <= 0):
 +        return "Error: invalid caption or reply_to"
++    # Native entities bypass parsing. Validate independently at the bridge
++    # boundary so offsets can never split an astral character.
++    formatting = {}
++    if caption_entities is not None:
++        from telethon.tl.types import MessageEntityBold
++        if media_type != "image" or not 1 <= len(caption_entities) <= 100:
++            return "Error: invalid caption entities"
++        boundaries = {0}
++        units = 0
++        for char in caption:
++            units += 2 if ord(char) > 0xffff else 1
++            boundaries.add(units)
++        runs = []
++        for item in caption_entities:
++            start, size = item.get("offset"), item.get("length")
++            if (set(item) != {"type", "offset", "length"} or item["type"] != "bold"
++                    or type(start) is not int or type(size) is not int or size <= 0
++                    or start not in boundaries or start + size not in boundaries):
++                return "Error: invalid bold range"
++            runs.append((start, size))
++        runs.sort()
++        if any(a + n > b for (a, n), (b, _) in zip(runs, runs[1:])):
++            return "Error: overlapping bold ranges"
++        formatting["formatting_entities"] = [MessageEntityBold(a, n) for a, n in runs]
 +    try:
 +        safe_path, path_error = await _resolve_readable_file_path(
 +            raw_path=file_path, ctx=ctx, tool_name="send_file",
@@ -37,8 +62,15 @@ index 93b54c6..b867beb 100644
 +        message = await cl.send_file(
 +            entity, str(safe_path), caption=caption, parse_mode=None,
 +            reply_to=reply_to, force_document=media_type == "document",
-+            voice_note=media_type == "voice",
++            voice_note=media_type == "voice", **formatting,
 +        )
-+        return json.dumps({"sent": True, "message_id": message.id})
++        receipt = {"sent": True, "message_id": message.id}
++        if formatting:
++            # Telegram may coalesce adjacent spans. Compare covered units.
++            actual = [(e.offset, e.length) for e in message.entities or [] if isinstance(e, MessageEntityBold)]
++            def covered(spans):
++                return {i for a, n in spans for i in range(a, a + n)}
++            receipt["bold_verified"] = message.message == caption and covered(actual) == covered(runs)
++        return json.dumps(receipt)
 +    except Exception as e:
 +        return log_and_format_error("send_media_with_receipt", e, chat_id=chat_id)

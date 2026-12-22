@@ -8,7 +8,21 @@ import {detectMime} from './media.mjs';
 import {diagnostic} from './errors.mjs';
 export const mediaType=z.enum(['image','document','voice','audio','video']);
 export const stageInput=route.extend({localPath:z.string().min(1).max(4000),type:mediaType}).strict();
-export const sendMediaInput=route.extend({requestId:id,localPath:z.string().min(1).max(4000).optional(),fileId:z.string().uuid().optional(),type:mediaType,caption:z.string().max(1024).default(''),replyTo:ref.nullable().default(null)}).strict().refine(v=>!!v.localPath!==!!v.fileId,'Supply exactly one of localPath/fileId');
+// JS string indices already count UTF-16 units. Reject split surrogate pairs
+// and overlapping bold runs before staging. Keep the original caption literal.
+const bold=z.object({type:z.literal('bold'),offset:z.number().int().nonnegative(),length:z.number().int().positive()}).strict();
+function validCaption(v){
+ if(!v.captionEntities)return true;
+ if(v.type!=='image'||!v.caption.isWellFormed())return false;
+ let end=0;
+ for(const {offset,length} of [...v.captionEntities].sort((a,b)=>a.offset-b.offset)){
+  if(offset<end)return false;
+  end=offset+length;
+  if(end>v.caption.length||!v.caption.slice(offset,end).isWellFormed())return false;
+ }
+ return true;
+}
+export const sendMediaInput=route.extend({requestId:id,localPath:z.string().min(1).max(4000).optional(),fileId:z.string().uuid().optional(),type:mediaType,caption:z.string().max(1024).default(''),captionEntities:z.array(bold).min(1).max(100).optional(),replyTo:ref.nullable().default(null)}).strict().refine(v=>!!v.localPath!==!!v.fileId,'Supply exactly one of localPath/fileId').refine(validCaption,'Invalid image captionEntities or UTF-16 range');
 export const mediaDeliveryInput=route.extend({requestId:id}).strict();
 
 /** Scope-specific staging and frozen bytes prevent the file path from becoming an arbitrary-read API. */
@@ -40,6 +54,7 @@ export class OutboundMedia {
  async send(scope,input){
   const v=sendMediaInput.parse(input),{instance}=this.hub.access(scope,v.connectionId,v.conversationId,true);
   if(!instance.sendMedia||!instance.capabilities.sendAttachments)throw new HubError('send_attachments_unsupported');
+  if(v.captionEntities&&this.hub.config.connections[v.connectionId].plugin!=='telegram')throw new HubError('caption_entities_unsupported');
   // Reject unsupported caption semantics before staging or starting a transport attempt.
   if(this.hub.config.connections[v.connectionId].plugin==='whatsapp'&&['voice','audio'].includes(v.type)&&v.caption)throw new HubError('audio_caption_unsupported',{nextAction:'Use an empty caption, or send the audio as a document with a caption.'});
   const file=v.localPath?await this.stage(scope,{connectionId:v.connectionId,conversationId:v.conversationId,localPath:v.localPath,type:v.type}):await this.media.download(scope,v.fileId);
